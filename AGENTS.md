@@ -13,6 +13,7 @@ GlueOps/manual-approval is a GitHub Action that pauses a workflow until listed a
 | `vendor/`, `go.mod`, `go.sum` | Committed dependencies. `vendor/` is what ships. |
 | `tools/Dockerfile` | Pinned dev/CI images (Go toolchain, golangci-lint) used by the Makefile. Not shipped. |
 | `.github/workflows/` | CI, CodeQL, dependency review, Scorecard. |
+| `renovate.json` | Repo rules for the org's Renovate bot (dependency update PRs). |
 
 ## Build and test
 
@@ -56,7 +57,7 @@ Settled; reviewers shouldn't re-raise these.
 - **CodeQL uses host Go** via `actions/setup-go`, an accepted exception to "everything in Docker", because CodeQL traces a host `go build -mod=vendor` (manual build mode; autobuild would run `make`).
 - **harden-runner removed.** CI holds no secrets; audit mode blocks nothing and block mode is a fragile allowlist.
 - **No code owners or required approvals** on `main` for now (single maintainer). Revisit when a second maintainer joins.
-- **Dependabot:** `gomod` and Docker images use `fix(deps)` and cut a release. Both Dockerfiles share one Docker entry so a Go bump updates them in one PR; the cost is that a golangci-lint bump in `/tools` also cuts a release. Actions use `ci(deps)`.
+- **Renovate, not Dependabot,** keeps dependencies current (the org-wide `public-glueops-renovatebot`; commit types come from its global config). Renovate updates the same image in both Dockerfiles in one PR, which keeps the CI Go-version check passing, and re-vendors on Go module updates; `renovate.json` adds `go mod tidy` so `make tidy-check` passes.
 - **Accepted risks:**
   - The release-please App private key is an org secret visible to all GlueOps repos, so any org writer could read it from a branch workflow. Not raised on GlueOps/skills for now.
   - Base-image CVE fixes reach consumers only through a new release.
