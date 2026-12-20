@@ -3,60 +3,53 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
-	"strconv"
+	"regexp"
 	"strings"
 
 	"github.com/google/go-github/v93/github"
 )
 
-func retrieveApprovers(ctx context.Context, client *github.Client, repoOwner string) ([]string, error) {
-	workflowInitiator := os.Getenv(envVarWorkflowInitiator)
-	shouldExcludeWorkflowInitiatorRaw := os.Getenv(envVarExcludeWorkflowInitiatorAsApprover)
-	shouldExcludeWorkflowInitiator, parseBoolErr := strconv.ParseBool(shouldExcludeWorkflowInitiatorRaw)
-	if parseBoolErr != nil {
-		return nil, fmt.Errorf("error parsing exclude-workflow-initiator-as-approver flag: %w", parseBoolErr)
+// GitHub usernames, app bots ("name[bot]") and team slugs; periods are allowed
+// because team names are converted to slugs below.
+var approverEntryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(\[bot\])?$`)
+
+// checkApproverEntries rejects entries that can't be a username or team slug,
+// such as names separated by spaces or newlines instead of commas.
+func checkApproverEntries(entries []string) []error {
+	if len(entries) == 0 {
+		return []error{fmt.Errorf("input approvers has no names; list usernames or team slugs, separated by commas")}
 	}
-
-	approvers := []string{}
-	requiredApproversRaw := os.Getenv(envVarApprovers)
-	requiredApprovers := strings.Split(requiredApproversRaw, ",")
-
-	for i := range requiredApprovers {
-		requiredApprovers[i] = strings.TrimSpace(requiredApprovers[i])
-	}
-
-	for _, approverUser := range requiredApprovers {
-		expandedUsers := expandGroupFromUser(ctx, client, repoOwner, approverUser, workflowInitiator, shouldExcludeWorkflowInitiator)
-		if expandedUsers != nil {
-			approvers = append(approvers, expandedUsers...)
-		} else if strings.EqualFold(workflowInitiator, approverUser) && shouldExcludeWorkflowInitiator {
-			fmt.Printf("Not adding user '%s' as an approver as they are the workflow initiator\n", approverUser)
-		} else {
-			approvers = append(approvers, approverUser)
+	var errs []error
+	for _, entry := range entries {
+		if !approverEntryPattern.MatchString(entry) {
+			errs = append(errs, fmt.Errorf("approver %q isn't a GitHub username or team slug; use bare names without @, spaces or org/, separated by commas", entry))
 		}
 	}
-
-	approvers = deduplicateUsers(approvers)
-
-	minimumApprovalsRaw := os.Getenv(envVarMinimumApprovals)
-	minimumApprovals := len(approvers)
-	var err error
-	if minimumApprovalsRaw != "" {
-		minimumApprovals, err = strconv.Atoi(minimumApprovalsRaw)
-		if err != nil {
-			return nil, fmt.Errorf("error parsing minimum number of approvals: %w", err)
-		}
-	}
-
-	if minimumApprovals > len(approvers) {
-		return nil, fmt.Errorf("error: minimum required approvals (%d) is greater than the total number of approvers (%d)", minimumApprovals, len(approvers))
-	}
-
-	return approvers, nil
+	return errs
 }
 
-func expandGroupFromUser(ctx context.Context, client *github.Client, org, userOrTeam string, workflowInitiator string, shouldExcludeWorkflowInitiator bool) []string {
+// retrieveApprovers expands teams and, if asked, drops the workflow initiator.
+// excluded reports whether the initiator was dropped.
+func retrieveApprovers(ctx context.Context, client *github.Client, org string, entries []string, initiator string, excludeInitiator bool) (approvers []string, excluded bool) {
+	for _, entry := range entries {
+		users := expandGroupFromUser(ctx, client, org, entry)
+		if users == nil {
+			users = []string{entry}
+		}
+		for _, user := range users {
+			if excludeInitiator && strings.EqualFold(user, initiator) {
+				fmt.Printf("Not adding %s as an approver: they started this workflow\n", user)
+				excluded = true
+				continue
+			}
+			approvers = append(approvers, user)
+		}
+	}
+	return deduplicateUsers(approvers), excluded
+}
+
+// expandGroupFromUser returns the team's members, or nil if userOrTeam isn't a team.
+func expandGroupFromUser(ctx context.Context, client *github.Client, org, userOrTeam string) []string {
 	fmt.Printf("Attempting to expand user %s/%s as a group (may not succeed)\n", org, userOrTeam)
 
 	// GitHub replaces periods in the team name with hyphens. If a period is
@@ -72,14 +65,8 @@ func expandGroupFromUser(ctx context.Context, client *github.Client, org, userOr
 
 	userNames := make([]string, 0, len(users))
 	for _, user := range users {
-		userName := user.GetLogin()
-		if strings.EqualFold(userName, workflowInitiator) && shouldExcludeWorkflowInitiator {
-			fmt.Printf("Not adding user '%s' from group '%s' as an approver as they are the workflow initiator\n", userName, userOrTeam)
-		} else {
-			userNames = append(userNames, userName)
-		}
+		userNames = append(userNames, user.GetLogin())
 	}
-
 	return userNames
 }
 

@@ -5,13 +5,13 @@ branding:
   color: yellow
 inputs:
   approvers:
-    description: Required approvers
+    description: Comma-separated GitHub usernames or org team slugs
     required: true
   secret:
     description: Secret
     required: true
   minimum-approvals:
-    description: Minimum number of approvals to progress workflow
+    description: Minimum number of approvals to progress workflow (0 or unset means all approvers)
     required: false
   issue-title:
     description: The custom subtitle for the issue

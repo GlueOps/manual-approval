@@ -60,7 +60,8 @@ steps:
 ```
 
 * `approvers` is a comma-delimited list of all required approvers. An approver can either be a user or an org team. (*Note: Required approvers must have the ability to be set as approvers in the repository. If you add an approver that doesn't have this permission then you would receive an HTTP/402 Validation Failed error when running this action*)
-* `minimum-approvals` is an integer that sets the minimum number of approvals required to progress the workflow. Defaults to ALL approvers.
+* `minimum-approvals` is an integer that sets the minimum number of approvals required to progress the workflow. Defaults to ALL approvers (`0` also means all).
+* Before opening the issue, the action checks the inputs and fails with every problem it finds: an approver that isn't a username or team slug (for example names separated by spaces or newlines instead of commas), no approvers left after team expansion and initiator exclusion, a `minimum-approvals` below 0 or above the number of unique approvers, or a boolean or number input it can't parse. Empty approver entries, such as a trailing comma, are ignored.
 * `issue-title` is a string that will be used as the title of the approval-issue.
 * `issue-body` is a string that will be added as comments on the approval-issue.
 * `issue-body-file-path` is a string that is the file path, this file's content will be added as comments on the approval-issue. If both issue-body and issue-body-file-path are given, then the file contents are considered for issue comments. 

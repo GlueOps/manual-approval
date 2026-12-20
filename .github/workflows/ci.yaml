@@ -85,7 +85,7 @@ jobs:
           echo "$out"
           echo "::$token::"
           if [ "$code" -ne 1 ]; then echo "::error::expected exit 1, got $code"; exit 1; fi
-          if ! grep -qF 'missing env vars: [INPUT_APPROVERS]' <<<"$out"; then
+          if ! grep -qF 'input approvers has no names' <<<"$out"; then
             echo "::error::unexpected error text"; exit 1
           fi
 

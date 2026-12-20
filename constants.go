@@ -40,8 +40,8 @@ var (
 	deniedWords   = []string{"denied", "deny", "no"}
 )
 
-// readWords splits a comma-separated input, dropping empty entries.
-func readWords(envVar string) []string {
+// readList splits a comma-separated input, dropping empty entries.
+func readList(envVar string) []string {
 	words := []string{}
 	for word := range strings.SplitSeq(os.Getenv(envVar), ",") {
 		if word = strings.TrimSpace(word); word != "" {
