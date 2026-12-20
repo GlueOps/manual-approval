@@ -13,6 +13,27 @@ Pause a GitHub Actions workflow until approvers approve it by commenting on an i
 3. Once enough approvers approve, the step passes. If one denies first, it fails (unless `fail-on-denial: false`). Once an approval counts, that approver's later comments, deny included, are ignored; editing or deleting the approving comment before enough approvals are in still changes the count.
 4. The action closes the issue with a comment saying how it ended.
 
+## How this fork differs
+
+If you're coming from upstream [`trstringer/manual-approval@v1`](https://github.com/trstringer/manual-approval), this is what changes. Inputs keep their names. Rows marked **Action** may need a change in your workflow; see [Migrating from upstream](#migrating-from-upstream).
+
+| Area | Upstream v1 | This fork | What it means for you |
+|---|---|---|---|
+| `approval-status` values | `approved`, `denied` | Also `timed-out`, `cancelled`, `error` | **Action:** check `== 'approved'`, not `!= 'denied'`; a timeout, cancel or error would pass that check. |
+| `timeout-minutes` input (under `with:`) | Ignored | Stops waiting and fails as `timed-out`; comments after the deadline don't count | **Action:** if you still set it from upstream, it now takes effect. |
+| Team the token can't read | Treated as a username, so whoever owned that login could approve | Rejected unless that login can be assigned issues in the repo | **Action:** `GITHUB_TOKEN` can't read teams; use an App token with organization Members: read ([Tokens](#tokens)). |
+| What runs | A prebuilt image pulled by a tag that can be moved | Built from this repo's Dockerfile at the commit you pin | **Action:** needs a Linux runner that can build images and reach `mirror.gcr.io` and `gcr.io`; adds 25 to 40 seconds ([Runner requirements](#runner-requirements)). |
+| GitHub API fails while waiting | Reported as `denied`; with `fail-on-denial: false` the step passed | After 6 failed polls in a row: `error`, always fails, issue closed | An outage can't wave a deploy through. |
+| Custom words | Regular expressions; a trailing comma made a bare `.` count as approval | Matched literally; empty entries ignored; a word that's both approve and deny is rejected | A typo in your word list can't create an approval. |
+| Same approver in different case | `alice` and `Alice` could count as two approvals | Counts once | One person can't meet a minimum of 2 alone. |
+| Bad inputs | Some, like `@alice` or a negative minimum, opened an issue that could never be approved | Checked before the issue opens; format problems are reported together | Mistakes fail fast with a clear message. |
+| Run cancelled, or a job or step `timeout-minutes` hit | Closed the issue on SIGINT; no `approval-status` | Handles SIGINT and SIGTERM, reports `cancelled`, closes the issue | Later steps can tell the run was cancelled. |
+| Who approved | Not reported | `approved-by` output, plus a log of each approval with its link and time | You can check or record who approved. |
+| Rate limits | A rate-limit error ended the wait | Waits for the reset; unchanged polls use conditional requests that don't count against the limit | Long waits use much less of the token's hourly quota. |
+| Versions | Moving `@v1` tag | No moving tags; pin the SHA of a release tag | You choose when to upgrade; Renovate or Dependabot can do it. |
+
+Base images are pinned by digest and Go modules are vendored, so the build uses no unpinned code.
+
 ## Pinning a version
 
 There is no `@v1` or `@v2` tag to follow. Pin the commit SHA of a release tag:
@@ -158,24 +179,12 @@ Tokens expire: an App installation token after 1 hour, `GITHUB_TOKEN` after 24 h
 
 ## Migrating from upstream
 
+For the full list of differences, see [How this fork differs](#how-this-fork-differs).
+
 1. Replace `trstringer/manual-approval@v1` with `GlueOps/manual-approval@<commit-sha> # v2.0.0` (see [Pinning a version](#pinning-a-version)). Input names are unchanged.
 2. Check the runner can build the image: it adds 25 to 40 seconds and needs `mirror.gcr.io` and `gcr.io` (see [Runner requirements](#runner-requirements)).
 3. Make every check of `approval-status` compare against `'approved'`; it can now also be `timed-out`, `cancelled` or `error`.
 4. Remove `timeout-minutes` from `with:` unless you want it to take effect.
-
-Differences from `trstringer/manual-approval@v1`:
-
-| | Upstream v1 | This fork |
-|---|---|---|
-| Image | Prebuilt image by tag | Built from this repo's Dockerfile at the pinned commit |
-| API failure while waiting | Reported as `denied` (the step passed with `fail-on-denial: false`), issue left open | `error` after 6 failed polls in a row, always fails, issue closed |
-| `timeout-minutes` input | Ignored | Times out as `timed-out`. Remove it if you relied on it doing nothing. |
-| Cancel | SIGINT only, no `approval-status` | SIGINT and SIGTERM, `cancelled`, issue closed |
-| Custom words | Regular expressions; a trailing comma let a bare `.` approve | Literal; empty entries ignored; conflicts rejected |
-| Invalid approvers or minimum | Some waited forever | Rejected before the issue is opened |
-| Same person listed twice in different case | Could count twice | Counts once |
-| Team the token can't read | Treated as a username, which anyone owning that login could approve as | Rejected unless that login can be assigned issues |
-| `approved-by` output | none | Added |
 
 ## Limitations
 
