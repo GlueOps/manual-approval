@@ -1,7 +1,11 @@
 
 # Manual Workflow Approval
 
-[![ci](https://github.com/trstringer/manual-approval/actions/workflows/ci.yaml/badge.svg)](https://github.com/trstringer/manual-approval/actions/workflows/ci.yaml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/trstringer/manual-approval/badge)](https://scorecard.dev/viewer/?uri=github.com/trstringer/manual-approval)
+[![ci](https://github.com/GlueOps/manual-approval/actions/workflows/ci.yaml/badge.svg)](https://github.com/GlueOps/manual-approval/actions/workflows/ci.yaml)
+
+> **Forked from [trstringer/manual-approval](https://github.com/trstringer/manual-approval)** by Thomas Stringer and its contributors, under the MIT license.
+> This fork builds the action from source at a pinned commit, so pinning `GlueOps/manual-approval@<commit-sha>` pins every line of code that runs.
+> The usage docs below are still upstream's and are being rewritten for v2.
 
 Pause a GitHub Actions workflow and require manual approval from one or more approvers before continuing.
 
@@ -23,14 +27,11 @@ These are case insensitive with optional punctuation either a period or an excla
 
 In all cases, `manual-approval` will close the initial GitHub issue.
 
-🖥️ Supported Runners, The action is compatible with the following runner types:
-- Linux/amd64 — 64-bit Intel/AMD (x86_64)
-- Linux/arm64 — 64-bit ARM (Apple M1)
-- Linux/arm/v8 — 64-bit ARM
+🖥️ Supported Runners: Linux runners that can build Docker images (the runner builds this action from its Dockerfile at job setup), on amd64 or arm64.
 
 🚫 Unsupported
-- Windows/amd64 — 64-bit Windows systems are currently not supported.
-- Non-Linux runners of any architecture.
+- Windows, macOS, and other non-Linux runners.
+- ARC runners in Kubernetes mode, which can't build Dockerfile actions.
 
 # v1.9.x → v1.10.0
 🚨 Update: Approval Issue Content Handling 🚨  
@@ -193,54 +194,4 @@ For more information on permissions, please look at the [GitHub documentation](h
 
 ## Development
 
-### Running test code
-
-To test out your code in an action, you need to build the image and push it to a different container registry repository. For instance, if I want to test some code, I won't build the image with the main image repository. Prior to this, comment out the label binding the image to a repo:
-
-```dockerfile
-# LABEL org.opencontainers.image.source https://github.com/trstringer/manual-approval
-```
-
-Build the image:
-
-```shell
-VERSION=1.7.1-rc.1 make IMAGE_REPO=ghcr.io/trstringer/manual-approval-test build
-```
-
-*Note: The image version can be whatever you want, as this image wouldn't be pushed to production. It is only for testing.*
-
-Push the image to your container registry:
-
-```shell
-VERSION=1.7.1-rc.1 make IMAGE_REPO=ghcr.io/trstringer/manual-approval-test push
-```
-
-To test out the image, you will need to modify `action.yaml` so that it points to your new image that you're testing:
-
-```yaml
-  image: docker://ghcr.io/trstringer/manual-approval-test:1.7.0-rc.1
-```
-
-Then, to test out the image, run a workflow specifying your dev branch:
-
-```yaml
-- name: Wait for approval
-  uses: your-github-user/manual-approval@your-dev-branch
-  with:
-    secret: ${{ secrets.GITHUB_TOKEN }}
-    approvers: trstringer
-```
-
-For `uses`, this should point to your repo and dev branch.
-
-*Note: To test out the action that uses an approver that is an org team, refer to the [org team approver](#org-team-approver) section for instructions.*
-
-### Create a release
-
-1. Build and push the new image: `$ VERSION=1.7.0 make build_push`.
-2. Create a release branch and modify `action.yaml` to point to the new image.
-3. Open and merge a PR to add these changes to the default branch.
-4. Make sure to fetch the new changes into your local repo: `$ git checkout main && git fetch origin && git merge origin main`.
-5. Delete the `v1` tag locally and remotely: `$ git tag -d v1 && git push --delete origin v1`.
-6. Create and push new tags: `$ git tag v1.7.0 && git tag v1 && git push origin --tags`.
-7. Create the GitHub project release.
+See [AGENTS.md](AGENTS.md) for the repo layout, the `make` targets (all run in Docker), and the rules for contributing.
