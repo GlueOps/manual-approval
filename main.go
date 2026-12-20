@@ -31,8 +31,8 @@ var cancelledCallTimeout = 2 * time.Second
 
 // decision is how the wait ended.
 type decision struct {
-	outcome          outcome
-	approvingComment string
+	outcome outcome
+	tally   tally
 	// issueClosed means someone closed the issue (close-issue-means-denial), so it isn't closed again.
 	issueClosed bool
 }
@@ -120,16 +120,17 @@ func (a *approvalEnvironment) poll(ctx context.Context, n int) (decision, error)
 		return decision{}, err
 	}
 
-	status, approvingComment, err := approvalFromComments(comments, a.issueApprovers, a.minimumApprovals, a.allowCommentReasons, a.issueBodyCommentIDs)
+	t, err := approvalFromComments(comments, a.issueApprovers, a.minimumApprovals, a.allowCommentReasons, a.issueBodyCommentIDs)
 	if err != nil {
 		fmt.Printf("error reading approval from comments: %v\n", err)
 		return decision{outcome: outcomeError}, nil
 	}
-	switch status {
+	a.lastTally = t
+	switch t.status {
 	case approvalStatusApproved:
-		return decision{outcome: outcomeApproved, approvingComment: approvingComment}, nil
+		return decision{outcome: outcomeApproved, tally: t}, nil
 	case approvalStatusDenied:
-		return decision{outcome: outcomeDenied}, nil
+		return decision{outcome: outcomeDenied, tally: t}, nil
 	}
 
 	if a.closeIssueMeansDenial && n%issueStateCheckEvery == issueStateCheckEvery-1 {
@@ -145,7 +146,11 @@ func (a *approvalEnvironment) poll(ctx context.Context, n int) (decision, error)
 }
 
 func (a *approvalEnvironment) heartbeat() {
-	msg := fmt.Sprintf("Still waiting for approval: %s", a.approvalIssue.GetHTMLURL())
+	msg := fmt.Sprintf("Still waiting for approval: %d of %d approvals", len(a.lastTally.approvals), a.requiredApprovals())
+	if names := a.lastTally.approvers(); len(names) > 0 {
+		msg += " (" + strings.Join(names, ", ") + ")"
+	}
+	msg += ": " + a.approvalIssue.GetHTMLURL()
 	if a.lastRate.Limit > 0 {
 		msg += fmt.Sprintf(" (API requests left: %d, resets %s)", a.lastRate.Remaining, a.lastRate.Reset.UTC().Format(time.RFC3339))
 	}
@@ -200,11 +205,40 @@ func (a *approvalEnvironment) closingComment(d decision) string {
 	}
 }
 
+// logDecision records who decided, for the audit trail in the run log.
+// Times are GitHub's.
+func logDecision(d decision) {
+	describe := func(c *github.IssueComment) string {
+		s := fmt.Sprintf("at %s (%s)", c.GetCreatedAt().UTC().Format(time.RFC3339), c.GetHTMLURL())
+		if c.UpdatedAt != nil && c.GetUpdatedAt().After(c.GetCreatedAt().Time) {
+			s += ", edited " + c.GetUpdatedAt().UTC().Format(time.RFC3339)
+		}
+		return s
+	}
+	switch d.outcome {
+	case outcomeApproved:
+		for i, a := range d.tally.approvals {
+			fmt.Printf("Approval %d of %d: %s %s\n", i+1, len(d.tally.approvals), a.approver, describe(a.comment))
+		}
+	case outcomeDenied:
+		if c := d.tally.denial; c != nil {
+			fmt.Printf("Denied by %s %s\n", c.User.GetLogin(), describe(c))
+		}
+	}
+}
+
 // finish writes the outputs, closes the issue and returns the exit code.
 func (a *approvalEnvironment) finish(ctx context.Context, d decision) int {
+	logDecision(d)
+	approvingComment, approvedBy := "", ""
+	if d.outcome == outcomeApproved && len(d.tally.approvals) > 0 {
+		approvingComment = d.tally.approvals[len(d.tally.approvals)-1].comment.GetBody()
+		approvedBy = strings.Join(d.tally.approvers(), ",")
+	}
 	outputs := map[string]string{
 		"approval-status":  string(d.outcome),
-		"approval-comment": approvalCommentOutput(d.approvingComment),
+		"approval-comment": approvalCommentOutput(approvingComment),
+		"approved-by":      approvedBy,
 	}
 	if _, err := a.SetActionOutputs(outputs); err != nil {
 		fmt.Printf("error setting action output: %v\n", err)

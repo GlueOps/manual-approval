@@ -37,7 +37,8 @@ type approvalEnvironment struct {
 	commentsETag   string
 	cachedComments []*github.IssueComment
 	// For the heartbeat.
-	lastRate github.Rate
+	lastRate  github.Rate
+	lastTally tally
 }
 
 func newApprovalEnvironment(client *github.Client, repoFullName, repoOwner string, runID int, approvers []string, minimumApprovals int, issueTitle, issueBody string, targetRepoOwner string, targetRepoName string, failOnDenial bool, closeIssueMeansDenial bool, allowCommentReasons bool, issueLabels []string) (*approvalEnvironment, error) {
@@ -264,7 +265,27 @@ func (a *approvalEnvironment) SetActionOutputs(outputs map[string]string) (bool,
 	return true, nil
 }
 
-func approvalFromComments(comments []*github.IssueComment, approvers []string, minimumApprovals int, allowCommentReasons bool, issueBodyCommentIDs map[int64]struct{}) (approvalStatus, string, error) {
+// approval is an approver's comment that counted toward the minimum.
+type approval struct {
+	approver string // as listed in the approvers, so it passed the startup check
+	comment  *github.IssueComment
+}
+
+type tally struct {
+	status    approvalStatus
+	approvals []approval           // in comment order; the last one met the minimum when Approved
+	denial    *github.IssueComment // set when Denied
+}
+
+func (t tally) approvers() []string {
+	names := make([]string, 0, len(t.approvals))
+	for _, a := range t.approvals {
+		names = append(names, a.approver)
+	}
+	return names
+}
+
+func approvalFromComments(comments []*github.IssueComment, approvers []string, minimumApprovals int, allowCommentReasons bool, issueBodyCommentIDs map[int64]struct{}) (tally, error) {
 	remainingApprovers := make([]string, len(approvers))
 	copy(remainingApprovers, approvers)
 
@@ -272,6 +293,7 @@ func approvalFromComments(comments []*github.IssueComment, approvers []string, m
 		minimumApprovals = len(approvers)
 	}
 
+	var t tally
 	for _, comment := range comments {
 		if _, isIssueBodyComment := issueBodyCommentIDs[comment.GetID()]; isIssueBodyComment {
 			continue
@@ -285,11 +307,13 @@ func approvalFromComments(comments []*github.IssueComment, approvers []string, m
 		commentBody := decisionText(comment.GetBody(), allowCommentReasons)
 		isApprovalComment, err := isApproved(commentBody)
 		if err != nil {
-			return approvalStatusPending, "", err
+			return tally{}, err
 		}
 		if isApprovalComment {
+			t.approvals = append(t.approvals, approval{approver: remainingApprovers[approverIdx], comment: comment})
 			if len(remainingApprovers) == len(approvers)-minimumApprovals+1 {
-				return approvalStatusApproved, comment.GetBody(), nil
+				t.status = approvalStatusApproved
+				return t, nil
 			}
 			remainingApprovers[approverIdx] = remainingApprovers[len(remainingApprovers)-1]
 			remainingApprovers = remainingApprovers[:len(remainingApprovers)-1]
@@ -298,14 +322,16 @@ func approvalFromComments(comments []*github.IssueComment, approvers []string, m
 
 		isDenialComment, err := isDenied(commentBody)
 		if err != nil {
-			return approvalStatusPending, "", err
+			return tally{}, err
 		}
 		if isDenialComment {
-			return approvalStatusDenied, "", nil
+			t.status, t.denial = approvalStatusDenied, comment
+			return t, nil
 		}
 	}
 
-	return approvalStatusPending, "", nil
+	t.status = approvalStatusPending
+	return t, nil
 }
 
 // decisionText keeps the existing exact-comment behavior unless the optional

@@ -70,6 +70,8 @@ outputs:
     description: The URL of the issue created
   approval-status:
     description: How the approval ended ("approved", "denied", "cancelled" or "error"). Only "approved", or "denied" with fail-on-denial false, lets the step pass.
+  approved-by:
+    description: Comma-separated approvers whose approvals counted, as listed in approvers or as team members; empty unless approved
   approval-comment:
     description: The comment that met the approval threshold, or empty if unavailable or over 64 KiB
 runs:
