@@ -1,7 +1,10 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -31,24 +34,47 @@ const (
 	envVarAllowCommentReasons                string = "INPUT_ALLOW-COMMENT-REASONS"
 )
 
+// Built-in words; loadEnvironment appends the additional-*-words inputs.
 var (
-	additionalApprovedWords = readAdditionalWords(envVarAdditionalApprovedWords)
-	additionalDeniedWords   = readAdditionalWords(envVarAdditionalDeniedWords)
-
-	approvedWords = append([]string{"approved", "approve", "lgtm", "yes"}, additionalApprovedWords...)
-	deniedWords   = append([]string{"denied", "deny", "no"}, additionalDeniedWords...)
+	approvedWords = []string{"approved", "approve", "lgtm", "yes"}
+	deniedWords   = []string{"denied", "deny", "no"}
 )
 
-func readAdditionalWords(envVar string) []string {
-	rawValue := strings.TrimSpace(os.Getenv(envVar))
-	if len(rawValue) == 0 {
-		// Nothing else to do here.
-		return []string{}
+// readWords splits a comma-separated input, dropping empty entries.
+func readWords(envVar string) []string {
+	words := []string{}
+	for word := range strings.SplitSeq(os.Getenv(envVar), ",") {
+		if word = strings.TrimSpace(word); word != "" {
+			words = append(words, word)
+		}
 	}
-	slicedWords := strings.Split(rawValue, ",")
-	for i := range slicedWords {
-		// no leading or trailing spaces in user provided words.
-		slicedWords[i] = strings.TrimSpace(slicedWords[i])
+	return words
+}
+
+// trimWord drops the trailing "." and "!" that the match pattern allows anyway.
+func trimWord(word string) string {
+	return strings.TrimRight(word, ".!")
+}
+
+// checkWords rejects words that can't match as written, and any word that is
+// both an approve and a deny word: approval is checked first, so it would win.
+// EqualFold folds case the same way the matcher's (?i) does.
+func checkWords(approved, denied []string) error {
+	var errs []error
+	for _, word := range slices.Concat(approved, denied) {
+		switch {
+		case strings.ContainsAny(word, "\r\n"):
+			errs = append(errs, fmt.Errorf("word %q contains a line break; words must be on one line", word))
+		case trimWord(word) == "":
+			errs = append(errs, fmt.Errorf("word %q is only punctuation, so a bare \".\" or \"!\" comment would match it; remove it", word))
+		}
 	}
-	return slicedWords
+	for _, a := range approved {
+		for _, d := range denied {
+			if strings.EqualFold(trimWord(a), trimWord(d)) {
+				errs = append(errs, fmt.Errorf("%q is an approve word and %q is a deny word, and a comment matches both; remove one", a, d))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }

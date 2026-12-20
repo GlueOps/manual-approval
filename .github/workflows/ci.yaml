@@ -79,7 +79,11 @@ jobs:
             -e INPUT_SECRET=dummy manual-approval:dev 2>&1)
           code=$?
           set -e
+          # The output holds an ::error:: line; print it without making an annotation.
+          token="smoke-$RANDOM$RANDOM"
+          echo "::stop-commands::$token"
           echo "$out"
+          echo "::$token::"
           if [ "$code" -ne 1 ]; then echo "::error::expected exit 1, got $code"; exit 1; fi
           if ! grep -qF 'missing env vars: [INPUT_APPROVERS]' <<<"$out"; then
             echo "::error::unexpected error text"; exit 1
