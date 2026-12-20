@@ -26,8 +26,8 @@ env:
 jobs:
   timeout:
     name: timeout-minutes input
-    # Fork PRs get a read-only token and can't open issues.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs and Dependabot get a read-only token and can't open issues.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -47,6 +47,7 @@ jobs:
           secret: ${{ github.token }}
           approvers: ${{ env.APPROVER }}
           issue-title: "E2E timeout test, run ${{ github.run_id }}"
+          issue-labels: e2e
           timeout-minutes: 1
           polling-interval-seconds: 5
 
@@ -68,7 +69,7 @@ jobs:
 
   cancel:
     name: Step timeout-minutes
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -91,6 +92,7 @@ jobs:
           secret: ${{ github.token }}
           approvers: ${{ env.APPROVER }}
           issue-title: "E2E cancel test, run ${{ github.run_id }}"
+          issue-labels: e2e
           polling-interval-seconds: 5
 
       - name: Cancelled and closed the issue

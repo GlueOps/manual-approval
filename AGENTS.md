@@ -28,14 +28,14 @@ make lint        # golangci-lint
 make build       # docker build -t manual-approval:dev .
 ```
 
-CI runs the same targets, plus a smoke job that runs the image and the action (`uses: ./`) with bad input.
+CI runs the same targets, plus a smoke job that runs the image and the action (`uses: ./`) with bad input. The E2E workflow runs the real action against this repo's issues to check timeouts and cancels.
 
 ## Rules
 
 - **Credits stay.** Never remove or alter the copyright notices or the MIT permission text in `LICENSE`, the credits to Thomas Stringer and the upstream contributors, or the "Forked from" notes in `README.md`. Add GlueOps lines; don't replace theirs. CI checks all three.
 - **No published image.** `action.yaml` must keep `image: Dockerfile`. CI fails on any `docker://` reference.
 - **Pin everything.** Base images by digest (`name:tag@sha256:…`, multi-arch index digest); GitHub Actions by full commit SHA with a `# vX.Y.Z` comment; dependencies vendored. After changing `go.mod`, run `make tidy` and commit `vendor/`. Keep the Go version in `Dockerfile` and `tools/Dockerfile` the same (CI checks).
-- **Never use `pull_request_target` or `workflow_run`.** CI builds and runs PR code; it must never get a write token or secrets.
+- **Never use `pull_request_target` or `workflow_run`.** CI builds and runs PR code: fork PR code must never get a write token, and CI never gets secrets. The E2E workflow gets `issues: write` only on same-repo PRs, pushes to `main` and manual runs.
 - **Commits and PRs.** Squash merge; the PR title is the commit, so it must be a Conventional Commit (`feat:`, `fix:`, `build:`, `ci:`, `docs:`, `refactor:`, `test:`, `chore:`, `deps:`). Never write the literal CI skip marker (`[skip ci]` and its variants) in a commit message or PR body: GitHub then skips every workflow for that commit.
 - **Releases.** release-please keeps an open release PR that collects merged changes; merging it tags `vX.Y.Z` and publishes the GitHub release. Every commit type shows in the changelog, so any merged PR is released; `feat` bumps the minor, everything else the patch, and `!` or a `BREAKING CHANGE:` footer the major. For breaking changes, put the final commit text in a `BEGIN_COMMIT_OVERRIDE` … `END_COMMIT_OVERRIDE` block in the PR body. Don't hand-edit `CHANGELOG.md` or `.release-please-manifest.json`.
 - **Renovate PRs** come with the skip marker in their commit (org config), so CI doesn't run on them by itself. Before approving one, push an empty commit (`git commit --allow-empty -m "ci: run checks"`) and wait for CI, especially when it changes `vendor/` or a Dockerfile. Keep Renovate's PR title.
@@ -58,6 +58,7 @@ Settled; reviewers shouldn't re-raise these.
 - **Outcomes** (from v2): `approved` exits 0; `denied` exits 1, or 0 with `fail-on-denial: false`; `timed-out`, `cancelled` and `error` always exit 1. `0` for `minimum-approvals` means all approvers.
 - **API failures:** the wait ends as `error` after 6 failed polls in a row (about a minute at the default 10s interval), with no extra time window. A longer GitHub outage fails the gate and approvers approve again on a new run. Rate-limit waits don't count.
 - **Timeout:** `timeout-minutes` unset means no timeout. No warnings for values over 360 or for `minimum-approvals: 0`; the README explains job timeouts and token lifetimes instead.
+- **E2E opens real issues:** each run opens and closes two issues labelled `e2e`, assigned to the maintainer in `APPROVER` (who gets notified). Fork PRs and Dependabot skip it. Change the maintainer by editing `APPROVER`; a hard-killed job can leave an issue open.
 - **Edited comments** keep counting until the deadline (edit forgery stays deferred); edits after the deadline don't count.
 - **CodeQL uses host Go** via `actions/setup-go`, an accepted exception to "everything in Docker", because CodeQL traces a host `go build -mod=vendor` (manual build mode; autobuild would run `make`).
 - **harden-runner removed.** CI holds no secrets; audit mode blocks nothing and block mode is a fragile allowlist.
