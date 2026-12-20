@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -30,6 +32,11 @@ type approvalEnvironment struct {
 	failOnDenial          bool
 	closeIssueMeansDenial bool
 	allowCommentReasons   bool
+
+	// Comments from the last single-page poll, reused when GitHub answers 304.
+	commentsETag   string
+	cachedComments []*github.IssueComment
+	lastRate       github.Rate
 }
 
 func newApprovalEnvironment(client *github.Client, repoFullName, repoOwner string, runID int, approvers []string, minimumApprovals int, issueTitle, issueBody string, targetRepoOwner string, targetRepoName string, failOnDenial bool, closeIssueMeansDenial bool, allowCommentReasons bool, issueLabels []string) (*approvalEnvironment, error) {
@@ -151,20 +158,61 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 	return nil
 }
 
+// listIssueComments sends If-None-Match when the last poll fit on one page:
+// a 304 doesn't count against the rate limit. With 100 or more comments the
+// first page can stay unchanged while a later one changes, so no ETag is kept.
 func (a *approvalEnvironment) listIssueComments(ctx context.Context) ([]*github.IssueComment, error) {
-	options := &github.IssueListCommentsOptions{ListOptions: github.ListOptions{PerPage: 100}}
 	var comments []*github.IssueComment
-	for {
-		page, response, err := a.client.Issues.ListComments(ctx, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, options)
+	for page := 1; ; {
+		req, err := a.client.NewRequest(ctx, "GET", fmt.Sprintf("repos/%s/%s/issues/%d/comments?per_page=100&page=%d", a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, page), nil)
 		if err != nil {
 			return nil, err
 		}
-		comments = append(comments, page...)
-		if response.NextPage == 0 {
-			return comments, nil
+		if page == 1 && a.commentsETag != "" {
+			req.Header.Set("If-None-Match", a.commentsETag)
 		}
-		options.Page = response.NextPage
+		var pageComments []*github.IssueComment
+		resp, err := a.client.Do(req, &pageComments)
+		if resp != nil {
+			a.lastRate = resp.Rate
+		}
+		if e, ok := errors.AsType[*github.ErrorResponse](err); ok && page == 1 && e.Response != nil && e.Response.StatusCode == http.StatusNotModified {
+			return a.cachedComments, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		comments = append(comments, pageComments...)
+		if resp.NextPage != 0 {
+			page = resp.NextPage
+			continue
+		}
+		a.commentsETag, a.cachedComments = "", nil
+		if page == 1 && len(pageComments) < 100 {
+			a.commentsETag, a.cachedComments = resp.Header.Get("ETag"), comments
+		}
+		return comments, nil
 	}
+}
+
+// issueState decodes only the state; see patchIssueState for why not Issues.Get.
+func (a *approvalEnvironment) issueState(ctx context.Context) (string, error) {
+	req, err := a.client.NewRequest(ctx, "GET", fmt.Sprintf("repos/%s/%s/issues/%d", a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber), nil)
+	if err != nil {
+		return "", err
+	}
+	var issue struct {
+		State string `json:"state"`
+	}
+	_, err = a.client.Do(req, &issue)
+	return issue.State, err
+}
+
+func (a *approvalEnvironment) requiredApprovals() int {
+	if a.minimumApprovals == 0 {
+		return len(a.issueApprovers)
+	}
+	return a.minimumApprovals
 }
 
 func (a *approvalEnvironment) SetActionOutputs(outputs map[string]string) (bool, error) {

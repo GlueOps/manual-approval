@@ -2,15 +2,41 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/go-github/v93/github"
 )
+
+const (
+	requestTimeout = 30 * time.Second
+	// A poll error ends the wait only after this many failed polls in a row.
+	maxFailedPolls = 6
+	// With close-issue-means-denial, the issue state is checked on every 11th poll.
+	issueStateCheckEvery = 11
+)
+
+// Variables so tests can shorten them.
+var (
+	heartbeatInterval  = 5 * time.Minute
+	cleanupTimeout     = 5 * time.Second
+	cleanupCallTimeout = 2 * time.Second
+)
+
+// decision is how the wait ended.
+type decision struct {
+	outcome          outcome
+	approvingComment string
+	// issueClosed means someone closed the issue (close-issue-means-denial), so it isn't closed again.
+	issueClosed bool
+}
 
 // patchIssueState closes or otherwise updates an issue's state without decoding
 // the response body into a github.Issue. go-github's Issues.Edit decodes the
@@ -28,27 +54,6 @@ func patchIssueState(ctx context.Context, client *github.Client, owner, repo str
 	return err
 }
 
-func handleInterrupt(ctx context.Context, client *github.Client, apprv *approvalEnvironment) {
-	newState := "closed"
-	closeComment := "Workflow cancelled, closing issue."
-
-	fmt.Println(closeComment)
-	_, _, err := client.Issues.CreateComment(ctx, apprv.targetRepoOwner, apprv.targetRepoName, apprv.approvalIssueNumber, github.IssueCommentRequest{Body: closeComment})
-	if err != nil {
-		fmt.Printf("error commenting on issue: %v\n", err)
-		return
-	}
-	if err = patchIssueState(ctx, client, apprv.targetRepoOwner, apprv.targetRepoName, apprv.approvalIssueNumber, newState); err != nil {
-		fmt.Printf("error closing issue: %v\n", err)
-		return
-	}
-}
-
-type commentLoopResult struct {
-	exitCode         int
-	approvingComment string
-}
-
 const maxApprovalCommentOutputBytes = 64 * 1024
 
 func approvalCommentOutput(body string) string {
@@ -63,140 +68,184 @@ func approvalCommentOutput(body string) string {
 	return body
 }
 
-func newCommentLoopChannel(ctx context.Context, apprv *approvalEnvironment, pollingInterval time.Duration) chan commentLoopResult {
-	client := apprv.client
-	channel := make(chan commentLoopResult)
-	go func() {
-		loop_ctr := 0
-		for {
-			comments, err := apprv.listIssueComments(ctx)
-			if err != nil {
-				fmt.Printf("error getting comments: %v\n", err)
-				channel <- commentLoopResult{exitCode: 1}
-				close(channel)
-				return
-			}
-
-			status, approvingComment, err := approvalFromComments(comments, apprv.issueApprovers, apprv.minimumApprovals, apprv.allowCommentReasons, apprv.issueBodyCommentIDs)
-			if err != nil {
-				fmt.Printf("error getting approval from comments: %v\n", err)
-				channel <- commentLoopResult{exitCode: 1}
-				close(channel)
-				return
-			}
-			fmt.Printf("Workflow status: %s\n", status)
-			switch status {
-			case approvalStatusApproved:
-				newState := "closed"
-				closeComment := fmt.Sprintf("The required number of approvals (%d) has been met; continuing workflow and closing this issue.", apprv.minimumApprovals)
-				_, _, err := client.Issues.CreateComment(ctx, apprv.targetRepoOwner, apprv.targetRepoName, apprv.approvalIssueNumber, github.IssueCommentRequest{Body: closeComment})
-				if err != nil {
-					fmt.Printf("error commenting on issue: %v\n", err)
-					channel <- commentLoopResult{exitCode: 1}
-					close(channel)
-					return
-				}
-				if err = patchIssueState(ctx, client, apprv.targetRepoOwner, apprv.targetRepoName, apprv.approvalIssueNumber, newState); err != nil {
-					fmt.Printf("error closing issue: %v\n", err)
-					channel <- commentLoopResult{exitCode: 1}
-					close(channel)
-					return
-				}
-				channel <- commentLoopResult{approvingComment: approvingComment}
-				fmt.Println("Workflow manual approval completed")
-				close(channel)
-				return
-			case approvalStatusDenied:
-				newState := "closed"
-				closeComment := "Request denied. Closing issue "
-				if !apprv.failOnDenial {
-					closeComment += "but continuing"
-				} else {
-					closeComment += "and failing"
-				}
-				closeComment += " workflow."
-
-				_, _, err := client.Issues.CreateComment(ctx, apprv.targetRepoOwner, apprv.targetRepoName, apprv.approvalIssueNumber, github.IssueCommentRequest{Body: closeComment})
-				if err != nil {
-					fmt.Printf("error commenting on issue: %v\n", err)
-					channel <- commentLoopResult{exitCode: 1}
-					close(channel)
-					return
-				}
-				if err = patchIssueState(ctx, client, apprv.targetRepoOwner, apprv.targetRepoName, apprv.approvalIssueNumber, newState); err != nil {
-					fmt.Printf("error closing issue: %v\n", err)
-					channel <- commentLoopResult{exitCode: 1}
-					close(channel)
-					return
-				}
-				channel <- commentLoopResult{exitCode: 1}
-				close(channel)
-				return
-			case approvalStatusPending:
-				if apprv.closeIssueMeansDenial {
-					// Loop counter to make an API call only once per 10 interation, intention: avoid github rate limiting and reduce api cost and stress.
-					// Throttle the issue-state check: Issues.Get runs once every 11 iterations to avoid GitHub rate limiting.
-					//
-					// This break exits the enclosing switch, NOT the for loop, so control falls through to the time.Sleep below and polling continues at the normal interval. Do not change it back to continue: continue is not captured by a switch, so it would jump straight to the next for iteration, skip the sleep, and issue 12 API calls per polling interval (see #235).
-					if loop_ctr < 10 {
-						loop_ctr += 1
-						break
-					}
-					loop_ctr = 0
-
-					issue, _, err := client.Issues.Get(
-
-						ctx,
-						apprv.targetRepoOwner,
-						apprv.targetRepoName,
-						apprv.approvalIssueNumber,
-					)
-					if err != nil {
-						fmt.Printf("error fetching issue state: %v\n", err)
-						channel <- commentLoopResult{exitCode: 1}
-						close(channel)
-
-						return
-					}
-
-					if issue.GetState() == "closed" {
-
-						// Issue was closed externally without any approval/denial comment.
-						// Treat as denial per user configuration.
-						denyComment := "Issue was closed without approval. Treating closure as denial"
-
-						if !apprv.failOnDenial {
-							denyComment += " but continuing workflow."
-						} else {
-							denyComment += " and failing workflow."
-						}
-						fmt.Println(denyComment)
-						// Issue is already closed — add comment only, skip re-closing
-						_, _, err := client.Issues.CreateComment(
-							ctx,
-							apprv.targetRepoOwner,
-							apprv.targetRepoName,
-							apprv.approvalIssueNumber,
-							github.IssueCommentRequest{Body: denyComment},
-						)
-						if err != nil {
-							fmt.Printf("error commenting on closed issue: %v\n", err)
-						}
-						channel <- commentLoopResult{exitCode: 1}
-						close(channel)
-						return
-					}
-				}
-			}
-
-			time.Sleep(pollingInterval)
+// waitForDecision polls the issue until an approver decides or ctx is cancelled.
+// A failed poll is retried; the wait ends with an error only after maxFailedPolls
+// failures in a row. Rate-limit responses wait for the reset and don't count.
+func (a *approvalEnvironment) waitForDecision(ctx context.Context, pollingInterval time.Duration) decision {
+	failures := 0
+	lastHeartbeat := time.Now()
+	for polls := 0; ; polls++ {
+		d, err := a.poll(ctx, polls)
+		if err == nil && d.outcome != "" {
+			return d
 		}
-	}()
-	return channel
+		if ctx.Err() != nil {
+			return decision{outcome: outcomeCancelled}
+		}
+
+		wait := pollingInterval
+		rateLimited := rateLimitWait(err)
+		switch {
+		case err == nil:
+			failures = 0
+		case rateLimited > 0:
+			wait = max(rateLimited, pollingInterval)
+			fmt.Printf("GitHub API rate limit reached; waiting %s: %v\n", wait.Round(time.Second), err)
+		default:
+			failures++
+			fmt.Printf("Poll failed (%d of %d in a row): %s\n", failures, maxFailedPolls, describeAPIError(err))
+			if failures >= maxFailedPolls {
+				return decision{outcome: outcomeError}
+			}
+		}
+
+		if time.Since(lastHeartbeat) >= heartbeatInterval {
+			a.heartbeat()
+			lastHeartbeat = time.Now()
+		}
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return decision{outcome: outcomeCancelled}
+		case <-timer.C:
+		}
+	}
+}
+
+// poll reads the issue once. A zero decision means still pending.
+func (a *approvalEnvironment) poll(ctx context.Context, n int) (decision, error) {
+	comments, err := a.listIssueComments(ctx)
+	if err != nil {
+		return decision{}, err
+	}
+
+	status, approvingComment, err := approvalFromComments(comments, a.issueApprovers, a.minimumApprovals, a.allowCommentReasons, a.issueBodyCommentIDs)
+	if err != nil {
+		fmt.Printf("error reading approval from comments: %v\n", err)
+		return decision{outcome: outcomeError}, nil
+	}
+	switch status {
+	case approvalStatusApproved:
+		return decision{outcome: outcomeApproved, approvingComment: approvingComment}, nil
+	case approvalStatusDenied:
+		return decision{outcome: outcomeDenied}, nil
+	}
+
+	if a.closeIssueMeansDenial && n%issueStateCheckEvery == issueStateCheckEvery-1 {
+		state, err := a.issueState(ctx)
+		if err != nil {
+			return decision{}, err
+		}
+		if state == "closed" {
+			return decision{outcome: outcomeDenied, issueClosed: true}, nil
+		}
+	}
+	return decision{}, nil
+}
+
+func (a *approvalEnvironment) heartbeat() {
+	msg := fmt.Sprintf("Still waiting for approval: %s", a.approvalIssue.GetHTMLURL())
+	if a.lastRate.Limit > 0 {
+		msg += fmt.Sprintf(" (API requests left: %d, resets %s)", a.lastRate.Remaining, a.lastRate.Reset.UTC().Format(time.RFC3339))
+	}
+	fmt.Println(msg)
+}
+
+// rateLimitWait returns how long to wait before retrying, or 0 if err isn't a rate limit.
+func rateLimitWait(err error) time.Duration {
+	if e, ok := errors.AsType[*github.RateLimitError](err); ok {
+		return max(time.Until(e.Rate.Reset.Time)+time.Second, time.Nanosecond)
+	}
+	if e, ok := errors.AsType[*github.AbuseRateLimitError](err); ok {
+		if e.GetRetryAfter() > 0 {
+			return e.GetRetryAfter()
+		}
+		// GitHub asks for at least a minute when it gives no Retry-After.
+		return time.Minute
+	}
+	return 0
+}
+
+func describeAPIError(err error) string {
+	msg := err.Error()
+	if e, ok := errors.AsType[*github.ErrorResponse](err); ok && e.Response != nil {
+		if id := e.Response.Header.Get("X-GitHub-Request-Id"); id != "" {
+			msg += " (request id " + id + ")"
+		}
+		if e.Response.StatusCode == http.StatusUnauthorized {
+			msg += "; the token is expired or revoked"
+		}
+	}
+	return msg
+}
+
+func (a *approvalEnvironment) closingComment(d decision) string {
+	switch d.outcome {
+	case outcomeApproved:
+		return fmt.Sprintf("The required number of approvals (%d) has been met; continuing workflow and closing this issue.", a.requiredApprovals())
+	case outcomeDenied:
+		action := "and failing"
+		if !a.failOnDenial {
+			action = "but continuing"
+		}
+		if d.issueClosed {
+			return fmt.Sprintf("Issue was closed without approval. Treating closure as denial %s workflow.", action)
+		}
+		return fmt.Sprintf("Request denied. Closing issue %s workflow.", action)
+	case outcomeCancelled:
+		return "Workflow cancelled, closing issue."
+	default:
+		return "The approval check failed with an error. Closing issue and failing workflow; see the workflow run log for details."
+	}
+}
+
+// finish writes the outputs, closes the issue and returns the exit code.
+func (a *approvalEnvironment) finish(ctx context.Context, d decision) int {
+	outputs := map[string]string{
+		"approval-status":  string(d.outcome),
+		"approval-comment": approvalCommentOutput(d.approvingComment),
+	}
+	if _, err := a.SetActionOutputs(outputs); err != nil {
+		fmt.Printf("error setting action output: %v\n", err)
+		d = decision{outcome: outcomeError, issueClosed: d.issueClosed}
+	}
+	a.closeIssue(ctx, a.closingComment(d), d.issueClosed)
+	fmt.Printf("Approval status: %s\n", d.outcome)
+	return d.outcome.exitCode(a.failOnDenial)
+}
+
+// closeIssue runs even after a cancel signal, within a short budget, and closes
+// before commenting because an open issue can still be approved.
+func (a *approvalEnvironment) closeIssue(ctx context.Context, comment string, alreadyClosed bool) {
+	ctx = context.WithValue(context.WithoutCancel(ctx), github.BypassRateLimitCheck, true)
+	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+	call := func(f func(context.Context) error) error {
+		callCtx, cancelCall := context.WithTimeout(ctx, cleanupCallTimeout)
+		defer cancelCall()
+		return f(callCtx)
+	}
+
+	if !alreadyClosed {
+		if err := call(func(ctx context.Context) error {
+			return patchIssueState(ctx, a.client, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, "closed")
+		}); err != nil {
+			fmt.Printf("error closing issue: %s\n", describeAPIError(err))
+		}
+	}
+	fmt.Println(comment)
+	if err := call(func(ctx context.Context) error {
+		_, _, err := a.client.Issues.CreateComment(ctx, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, github.IssueCommentRequest{Body: comment})
+		return err
+	}); err != nil {
+		fmt.Printf("error commenting on issue: %s\n", describeAPIError(err))
+	}
 }
 
 func newGithubClient() (*github.Client, error) {
-	opts := []github.ClientOptionsFunc{github.WithAuthToken(os.Getenv(envVarToken))}
+	opts := []github.ClientOptionsFunc{github.WithAuthToken(os.Getenv(envVarToken)), github.WithTimeout(requestTimeout)}
 	serverUrl, serverUrlPresent := os.LookupEnv("GITHUB_SERVER_URL")
 	apiUrl, apiUrlPresent := os.LookupEnv("GITHUB_API_URL")
 	switch {
@@ -237,10 +286,10 @@ func validateInput() error {
 	return nil
 }
 
-func main() {
+// loadEnvironment parses every input before any issue exists.
+func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, error) {
 	if err := validateInput(); err != nil {
-		fmt.Printf("%v\n", err)
-		os.Exit(1)
+		return nil, 0, err
 	}
 
 	targetRepoName := os.Getenv(envVarTargetRepo)
@@ -249,8 +298,7 @@ func main() {
 	repoFullName := os.Getenv(envVarRepoFullName)
 	runID, err := strconv.Atoi(os.Getenv(envVarRunID))
 	if err != nil {
-		fmt.Printf("error getting runID: %v\n", err)
-		os.Exit(1)
+		return nil, 0, fmt.Errorf("error getting runID: %w", err)
 	}
 	repoOwner := os.Getenv(envVarRepoOwner)
 
@@ -260,83 +308,63 @@ func main() {
 		targetRepoName = parts[1]
 	}
 
-	ctx := context.Background()
 	client, err := newGithubClient()
 	if err != nil {
-		fmt.Printf("error connecting to server: %v\n", err)
-		os.Exit(1)
+		return nil, 0, fmt.Errorf("error connecting to server: %w", err)
 	}
 
-	approvers, err := retrieveApprovers(client, repoOwner)
+	approvers, err := retrieveApprovers(ctx, client, repoOwner)
 	if err != nil {
-		fmt.Printf("error retrieving approvers: %v\n", err)
-		os.Exit(1)
+		return nil, 0, fmt.Errorf("error retrieving approvers: %w", err)
 	}
 
 	failOnDenial := true
-	failOnDenialRaw := os.Getenv(envVarFailOnDenial)
-	if failOnDenialRaw != "" {
-		failOnDenial, err = strconv.ParseBool(failOnDenialRaw)
-		if err != nil {
-			fmt.Printf("error parsing fail on denial: %v\n", err)
-			os.Exit(1)
+	if raw := os.Getenv(envVarFailOnDenial); raw != "" {
+		if failOnDenial, err = strconv.ParseBool(raw); err != nil {
+			return nil, 0, fmt.Errorf("error parsing fail on denial: %w", err)
 		}
 	}
 
 	closeIssueMeansDenial := false
-	closeIssueMeansDenialRaw := os.Getenv(envVarCloseIssueMeansDenial)
-	if closeIssueMeansDenialRaw != "" {
-		closeIssueMeansDenial, err = strconv.ParseBool(closeIssueMeansDenialRaw)
-		if err != nil {
-			fmt.Printf("error parsing close-issue-means-denial: %v\n", err)
-			os.Exit(1)
+	if raw := os.Getenv(envVarCloseIssueMeansDenial); raw != "" {
+		if closeIssueMeansDenial, err = strconv.ParseBool(raw); err != nil {
+			return nil, 0, fmt.Errorf("error parsing close-issue-means-denial: %w", err)
 		}
 	}
 
 	allowCommentReasons := false
-	allowCommentReasonsRaw := os.Getenv(envVarAllowCommentReasons)
-	if allowCommentReasonsRaw != "" {
-		allowCommentReasons, err = strconv.ParseBool(allowCommentReasonsRaw)
-		if err != nil {
-			fmt.Printf("error parsing allow-comment-reasons: %v\n", err)
-			os.Exit(1)
+	if raw := os.Getenv(envVarAllowCommentReasons); raw != "" {
+		if allowCommentReasons, err = strconv.ParseBool(raw); err != nil {
+			return nil, 0, fmt.Errorf("error parsing allow-comment-reasons: %w", err)
 		}
 	}
 
 	pollingInterval := defaultPollingInterval
-	pollingIntervalSecondsRaw := os.Getenv(envVarPollingIntervalSeconds)
-	if pollingIntervalSecondsRaw != "" {
-		pollingIntervalSeconds, err := strconv.Atoi(pollingIntervalSecondsRaw)
+	if raw := os.Getenv(envVarPollingIntervalSeconds); raw != "" {
+		pollingIntervalSeconds, err := strconv.Atoi(raw)
 		if err != nil {
-			fmt.Printf("error parsing polling interval: %v\n", err)
-			os.Exit(1)
+			return nil, 0, fmt.Errorf("error parsing polling interval: %w", err)
 		}
 		if pollingIntervalSeconds <= 0 {
-			fmt.Printf("error: polling interval must be greater than 0\n")
-			os.Exit(1)
+			return nil, 0, errors.New("error: polling interval must be greater than 0")
 		}
 		pollingInterval = time.Duration(pollingIntervalSeconds) * time.Second
 	}
 
 	issueTitle := os.Getenv(envVarIssueTitle)
-	var issueBody string
-	if os.Getenv(envVarIssueBodyFilePath) != "" {
-		fileContents, err := os.ReadFile(os.Getenv(envVarIssueBodyFilePath))
+	issueBody := os.Getenv(envVarIssueBody)
+	if path := os.Getenv(envVarIssueBodyFilePath); path != "" {
+		fileContents, err := os.ReadFile(path)
 		if err != nil {
-			fmt.Printf("error reading issue body file: %v\n", err)
-			os.Exit(1)
+			return nil, 0, fmt.Errorf("error reading issue body file: %w", err)
 		}
 		issueBody = string(fileContents)
-	} else {
-		issueBody = os.Getenv(envVarIssueBody)
 	}
-	minimumApprovalsRaw := os.Getenv(envVarMinimumApprovals)
+
 	minimumApprovals := 0
-	if minimumApprovalsRaw != "" {
-		minimumApprovals, err = strconv.Atoi(minimumApprovalsRaw)
-		if err != nil {
-			fmt.Printf("error parsing minimum approvals: %v\n", err)
-			os.Exit(1)
+	if raw := os.Getenv(envVarMinimumApprovals); raw != "" {
+		if minimumApprovals, err = strconv.Atoi(raw); err != nil {
+			return nil, 0, fmt.Errorf("error parsing minimum approvals: %w", err)
 		}
 	}
 
@@ -347,59 +375,49 @@ func main() {
 			issueLabels = append(issueLabels, trimmed)
 		}
 	}
-	fmt.Printf("Parsed %d labels", len(issueLabels))
+	fmt.Printf("Parsed %d labels\n", len(issueLabels))
 
 	apprv, err := newApprovalEnvironment(client, repoFullName, repoOwner, runID, approvers, minimumApprovals, issueTitle, issueBody, targetRepoOwner, targetRepoName, failOnDenial, closeIssueMeansDenial, allowCommentReasons, issueLabels)
 	if err != nil {
-		fmt.Printf("error creating approval environment: %v\n", err)
-		os.Exit(1)
+		return nil, 0, fmt.Errorf("error creating approval environment: %w", err)
+	}
+	return apprv, pollingInterval, nil
+}
+
+// run returns the exit code. Once the issue exists, every path ends in finish.
+func run(ctx context.Context) int {
+	apprv, pollingInterval, err := loadEnvironment(ctx)
+	if err != nil {
+		fmt.Println(err)
+		return 1
 	}
 
-	err = apprv.createApprovalIssue(ctx)
-	if err != nil {
-		fmt.Printf("error creating issue: %v\n", err)
-		os.Exit(1)
+	if err := apprv.createApprovalIssue(ctx); err != nil {
+		fmt.Printf("error creating issue: %s\n", describeAPIError(err))
+		if apprv.approvalIssueNumber == 0 {
+			return 1
+		}
+		if ctx.Err() != nil {
+			return apprv.finish(ctx, decision{outcome: outcomeCancelled})
+		}
+		return apprv.finish(ctx, decision{outcome: outcomeError})
 	}
 
 	outputs := map[string]string{
 		"issue-number": fmt.Sprintf("%d", apprv.approvalIssueNumber),
 		"issue-url":    apprv.approvalIssue.GetHTMLURL(),
 	}
-	_, err = apprv.SetActionOutputs(outputs)
-	if err != nil {
+	if _, err := apprv.SetActionOutputs(outputs); err != nil {
 		fmt.Printf("error saving output: %v\n", err)
-		os.Exit(1)
+		return apprv.finish(ctx, decision{outcome: outcomeError})
 	}
 
-	killSignalChannel := make(chan os.Signal, 1)
-	signal.Notify(killSignalChannel, os.Interrupt)
+	return apprv.finish(ctx, apprv.waitForDecision(ctx, pollingInterval))
+}
 
-	commentLoopChannel := newCommentLoopChannel(ctx, apprv, pollingInterval)
-
-	select {
-	case result := <-commentLoopChannel:
-		exitCode := result.exitCode
-		approvalStatus := ""
-
-		if !failOnDenial && exitCode == 1 {
-			approvalStatus = "denied"
-			exitCode = 0
-		} else if exitCode == 1 {
-			approvalStatus = "denied"
-		} else {
-			approvalStatus = "approved"
-		}
-		outputs := map[string]string{
-			"approval-status":  approvalStatus,
-			"approval-comment": approvalCommentOutput(result.approvingComment),
-		}
-		if _, err := apprv.SetActionOutputs(outputs); err != nil {
-			fmt.Printf("error setting action output: %v\n", err)
-			exitCode = 1
-		}
-		os.Exit(exitCode)
-	case <-killSignalChannel:
-		handleInterrupt(ctx, client, apprv)
-		os.Exit(1)
-	}
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx)
+	stop()
+	os.Exit(code)
 }

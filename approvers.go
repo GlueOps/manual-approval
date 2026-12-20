@@ -10,7 +10,7 @@ import (
 	"github.com/google/go-github/v93/github"
 )
 
-func retrieveApprovers(client *github.Client, repoOwner string) ([]string, error) {
+func retrieveApprovers(ctx context.Context, client *github.Client, repoOwner string) ([]string, error) {
 	workflowInitiator := os.Getenv(envVarWorkflowInitiator)
 	shouldExcludeWorkflowInitiatorRaw := os.Getenv(envVarExcludeWorkflowInitiatorAsApprover)
 	shouldExcludeWorkflowInitiator, parseBoolErr := strconv.ParseBool(shouldExcludeWorkflowInitiatorRaw)
@@ -27,7 +27,7 @@ func retrieveApprovers(client *github.Client, repoOwner string) ([]string, error
 	}
 
 	for _, approverUser := range requiredApprovers {
-		expandedUsers := expandGroupFromUser(client, repoOwner, approverUser, workflowInitiator, shouldExcludeWorkflowInitiator)
+		expandedUsers := expandGroupFromUser(ctx, client, repoOwner, approverUser, workflowInitiator, shouldExcludeWorkflowInitiator)
 		if expandedUsers != nil {
 			approvers = append(approvers, expandedUsers...)
 		} else if strings.EqualFold(workflowInitiator, approverUser) && shouldExcludeWorkflowInitiator {
@@ -56,7 +56,7 @@ func retrieveApprovers(client *github.Client, repoOwner string) ([]string, error
 	return approvers, nil
 }
 
-func expandGroupFromUser(client *github.Client, org, userOrTeam string, workflowInitiator string, shouldExcludeWorkflowInitiator bool) []string {
+func expandGroupFromUser(ctx context.Context, client *github.Client, org, userOrTeam string, workflowInitiator string, shouldExcludeWorkflowInitiator bool) []string {
 	fmt.Printf("Attempting to expand user %s/%s as a group (may not succeed)\n", org, userOrTeam)
 
 	// GitHub replaces periods in the team name with hyphens. If a period is
@@ -64,7 +64,7 @@ func expandGroupFromUser(client *github.Client, org, userOrTeam string, workflow
 	// and occurrences with a hyphen.
 	formattedUserOrTeam := strings.ReplaceAll(userOrTeam, ".", "-")
 
-	users, _, err := client.Teams.ListTeamMembersBySlug(context.Background(), org, formattedUserOrTeam, &github.TeamListTeamMembersOptions{})
+	users, _, err := client.Teams.ListTeamMembersBySlug(ctx, org, formattedUserOrTeam, &github.TeamListTeamMembersOptions{})
 	if err != nil {
 		fmt.Printf("%v\n", err)
 		return nil
