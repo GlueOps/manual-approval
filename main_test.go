@@ -597,6 +597,9 @@ func TestApprovedByListsEachApproverOnce(t *testing.T) {
 			t.Errorf("log lacks %q:\n%s", want, out)
 		}
 	}
+	if strings.Contains(out, "issuecomment-1), edited") {
+		t.Errorf("unedited comment marked as edited:\n%s", out)
+	}
 }
 
 func TestApprovedByEmptyUnlessApproved(t *testing.T) {
