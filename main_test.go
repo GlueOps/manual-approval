@@ -33,6 +33,7 @@ type fakeAPI struct {
 	closeDelay   time.Duration
 	issueState   string
 	teams        map[string][]string // team slug -> member logins
+	onCreate     func(body string)
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +76,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Forgejo-shaped: repository.owner is a string.
 		_, _ = fmt.Fprintf(w, `{"number":1,"state":%q,"repository":{"owner":"owner"}}`, f.issueState)
 	case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues":
-		_, _ = fmt.Fprint(w, `{"number":1,"html_url":"https://github.example.com/owner/repo/issues/1"}`)
+		if f.onCreate != nil {
+			var req github.CreateIssueRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			f.onCreate(req.GetBody())
+		}
+		_, _ = fmt.Fprint(w, `{"number":1,"html_url":"https://github.example.com/owner/repo/issues/1","created_at":"2026-12-20T15:00:00Z"}`)
 	case strings.HasPrefix(r.URL.Path, "/orgs/owner/teams/"):
 		slug := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/orgs/owner/teams/"), "/members")
 		members, ok := f.teams[slug]
@@ -640,5 +646,190 @@ func TestHeartbeatShowsApprovalsSoFar(t *testing.T) {
 	out := captureStdout(t, apprv.heartbeat)
 	if want := "Still waiting for approval: 1 of 2 approvals (login1): https://github.example.com/owner/repo/issues/1"; !strings.Contains(out, want) {
 		t.Fatalf("got %q, want %q", out, want)
+	}
+}
+
+func commentsAt(t *testing.T, w http.ResponseWriter, created, updated time.Time, bodies ...string) {
+	comments := make([]*github.IssueComment, 0, len(bodies))
+	for i, body := range bodies {
+		comments = append(comments, approvalComment(int64(i+100), "login1", body, created, updated))
+	}
+	if err := json.NewEncoder(w).Encode(comments); err != nil {
+		t.Error(err)
+	}
+}
+
+func withDeadline(apprv *approvalEnvironment, d time.Duration) {
+	apprv.deadline = time.Now().Add(d)
+}
+
+func TestTimeoutEndsAsTimedOut(t *testing.T) {
+	f, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) { writeComments(t, w) })
+	apprv.failOnDenial = false
+	withDeadline(apprv, 50*time.Millisecond)
+	ctx := waitCtx(t)
+	d := apprv.waitForDecision(ctx, 5*time.Millisecond)
+	if d.outcome != outcomeTimedOut {
+		t.Fatalf("got %s, want timed-out", d.outcome)
+	}
+	if code := apprv.finish(ctx, d); code != 1 {
+		t.Fatalf("got exit %d, want 1", code)
+	}
+	if out := readOutput(t); !strings.Contains(out, "approval-status=timed-out") {
+		t.Fatalf("output %q lacks approval-status=timed-out", out)
+	}
+	if got := posted(f); len(got) != 1 || !strings.Contains(got[0], "No decision before the deadline") || issueState(f) != "closed" {
+		t.Fatalf("got comments %q, state %s", got, issueState(f))
+	}
+}
+
+func TestFinalPollAtDeadlineFindsDecision(t *testing.T) {
+	var deadline time.Time
+	_, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) {
+		if time.Now().Before(deadline) {
+			writeComments(t, w)
+			return
+		}
+		writeComments(t, w, "approved")
+	})
+	withDeadline(apprv, 50*time.Millisecond)
+	deadline = apprv.deadline
+	// A long interval: the only poll after the deadline is the final one.
+	if d := apprv.waitForDecision(waitCtx(t), time.Hour); d.outcome != outcomeApproved {
+		t.Fatalf("got %s, want approved from the final poll", d.outcome)
+	}
+}
+
+func TestCommentsAfterCutoffDontCount(t *testing.T) {
+	cutoff := time.Date(2026, 12, 20, 16, 0, 0, 0, time.UTC)
+	for name, times := range map[string][2]time.Time{
+		"posted after": {cutoff.Add(time.Second), cutoff.Add(time.Second)},
+		"edited after": {cutoff.Add(-time.Minute), cutoff.Add(time.Second)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) {
+				commentsAt(t, w, times[0], times[1], "approved")
+			})
+			apprv.cutoff = cutoff
+			withDeadline(apprv, 30*time.Millisecond)
+			if d := apprv.waitForDecision(waitCtx(t), 5*time.Millisecond); d.outcome != outcomeTimedOut {
+				t.Fatalf("got %s, want timed-out", d.outcome)
+			}
+		})
+	}
+}
+
+func TestDeadlineDuringRequestIsTimedOut(t *testing.T) {
+	var once sync.Once
+	_, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) {
+		blocked := false
+		once.Do(func() { blocked = true })
+		if blocked {
+			<-r.Context().Done()
+			return
+		}
+		writeComments(t, w)
+	})
+	withDeadline(apprv, 50*time.Millisecond)
+	if d := apprv.waitForDecision(waitCtx(t), 5*time.Millisecond); d.outcome != outcomeTimedOut {
+		t.Fatalf("got %s, want timed-out", d.outcome)
+	}
+}
+
+func TestCancelBeforeDeadlineIsCancelled(t *testing.T) {
+	_, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) { writeComments(t, w) })
+	withDeadline(apprv, time.Hour)
+	ctx, cancel := context.WithCancel(waitCtx(t))
+	time.AfterFunc(30*time.Millisecond, cancel)
+	if d := apprv.waitForDecision(ctx, 5*time.Millisecond); d.outcome != outcomeCancelled {
+		t.Fatalf("got %s, want cancelled", d.outcome)
+	}
+}
+
+func TestCleanupAfterTimeoutKeepsFullCallTime(t *testing.T) {
+	old := cancelledCallTimeout
+	cancelledCallTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { cancelledCallTimeout = old })
+
+	f, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) { writeComments(t, w) })
+	f.mu.Lock()
+	f.closeDelay = 200 * time.Millisecond
+	f.mu.Unlock()
+	withDeadline(apprv, 30*time.Millisecond)
+	ctx := waitCtx(t)
+	apprv.finish(ctx, apprv.waitForDecision(ctx, 5*time.Millisecond))
+	if issueState(f) != "closed" {
+		t.Fatal("the close after a timeout was cut to the cancel limit")
+	}
+}
+
+func TestFinalPollSkipsLocalRateLimit(t *testing.T) {
+	var deadline time.Time
+	_, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) {
+		if n == 1 {
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", fmt.Sprint(time.Now().Add(time.Hour).Unix()))
+			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+			return
+		}
+		if time.Now().Before(deadline) {
+			t.Errorf("poll %d sent before the deadline despite the rate limit", n)
+		}
+		writeComments(t, w, "approved")
+	})
+	withDeadline(apprv, 50*time.Millisecond)
+	deadline = apprv.deadline
+	if d := apprv.waitForDecision(waitCtx(t), 5*time.Millisecond); d.outcome != outcomeApproved {
+		t.Fatalf("got %s, want approved from the final poll", d.outcome)
+	}
+}
+
+func TestFinalPollChecksClosedIssue(t *testing.T) {
+	f, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) { writeComments(t, w) })
+	apprv.closeIssueMeansDenial = true
+	f.mu.Lock()
+	f.issueState = "closed"
+	f.mu.Unlock()
+	withDeadline(apprv, 20*time.Millisecond)
+	d := apprv.waitForDecision(waitCtx(t), time.Hour)
+	if d.outcome != outcomeDenied || !d.issueClosed {
+		t.Fatalf("got %+v, want a closed-issue denial from the final poll", d)
+	}
+}
+
+func TestTimeoutInput(t *testing.T) {
+	for raw, want := range map[string]string{"0": "whole number of 1 or more", "1.5": "whole number of 1 or more", "50401": "at most 50400"} {
+		t.Run(raw, func(t *testing.T) {
+			keepWords(t)
+			setFakeEnv(t, map[string]string{envVarTimeoutMinutes: raw})
+			if _, _, err := loadEnvironment(waitCtx(t)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("got %v, want %q", err, want)
+			}
+		})
+	}
+	keepWords(t)
+	setFakeEnv(t, map[string]string{envVarTimeoutMinutes: " 60 "})
+	apprv, _, err := loadEnvironment(waitCtx(t))
+	if err != nil || apprv.timeout != time.Hour {
+		t.Fatalf("got timeout %v, error %v; want 1h", apprv.timeout, err)
+	}
+}
+
+func TestIssueShowsExpiryAndCutoffUsesGitHubTime(t *testing.T) {
+	f, apprv := newFakeEnv(t, nil)
+	apprv.timeout = time.Hour
+	var body string
+	f.mu.Lock()
+	f.onCreate = func(b string) { body = b }
+	f.mu.Unlock()
+	if err := apprv.createApprovalIssue(waitCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "Expires ") || !strings.Contains(body, "approvals don't count") {
+		t.Fatalf("issue body lacks the expiry:\n%s", body)
+	}
+	if want := time.Date(2026, 12, 20, 16, 0, 0, 0, time.UTC); !apprv.cutoff.Equal(want) {
+		t.Fatalf("got cutoff %s, want issue created_at + 1h = %s", apprv.cutoff, want)
 	}
 }

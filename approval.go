@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 )
@@ -32,6 +33,12 @@ type approvalEnvironment struct {
 	failOnDenial          bool
 	closeIssueMeansDenial bool
 	allowCommentReasons   bool
+	timeout               time.Duration // 0 means no timeout
+
+	// Set when the issue is created. deadline is on the runner's clock and ends
+	// the wait; cutoff is on GitHub's clock and filters comments made after it.
+	deadline time.Time
+	cutoff   time.Time
 
 	// Comments from the last single-page poll, reused when GitHub answers 304.
 	commentsETag   string
@@ -104,6 +111,11 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 
 	issueBody = fmt.Sprintf(">[!NOTE]\n%s", issueBody)
 
+	if a.timeout > 0 {
+		a.deadline = time.Now().Add(a.timeout)
+		issueBody += fmt.Sprintf("\n\n> [!WARNING]\n> Expires %s (%s after this request). After that, approvals don't count and the workflow fails.", a.deadline.UTC().Format("2006-01-02 15:04 UTC"), a.timeout)
+	}
+
 	var err error
 	fmt.Printf(
 		"Creating issue in repo %s/%s with the following content:\nTitle: %s\nApprovers: %s\nBody:\n%s\n",
@@ -118,8 +130,9 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 	// go-github's Repository.Owner is a *User struct, causing an unmarshal error.
 	// Our minimal struct omits Repository entirely, so the field is ignored.
 	type createIssueResponse struct {
-		Number  int    `json:"number"`
-		HTMLURL string `json:"html_url"`
+		Number    int       `json:"number"`
+		HTMLURL   string    `json:"html_url"`
+		CreatedAt time.Time `json:"created_at"`
 	}
 	req, err := a.client.NewRequest(ctx, "POST",
 		fmt.Sprintf("repos/%s/%s/issues", a.targetRepoOwner, a.targetRepoName),
@@ -141,6 +154,15 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 	a.approvalIssue = &github.Issue{
 		Number:  &created.Number,
 		HTMLURL: &created.HTMLURL,
+	}
+	if a.timeout > 0 {
+		a.cutoff = a.deadline
+		if !created.CreatedAt.IsZero() {
+			a.cutoff = created.CreatedAt.Add(a.timeout)
+		}
+		fmt.Printf("Approval times out at %s\n", a.deadline.UTC().Format(time.RFC3339))
+	} else {
+		fmt.Println("No timeout-minutes set; waiting until the job is cancelled or times out.")
 	}
 
 	bodyChunks := splitLongString(a.issueBody)

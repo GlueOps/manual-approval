@@ -19,6 +19,7 @@ import (
 const (
 	requestTimeout    = 30 * time.Second
 	heartbeatInterval = 5 * time.Minute
+	maxTimeoutMinutes = 50400
 	// A poll error ends the wait only after this many failed polls in a row.
 	maxFailedPolls = 6
 	// With close-issue-means-denial, the issue state is checked on every 11th poll.
@@ -67,19 +68,36 @@ func approvalCommentOutput(body string) string {
 	return body
 }
 
-// waitForDecision polls the issue until an approver decides or ctx is cancelled.
-// A failed poll is retried; the wait ends with an error only after maxFailedPolls
-// failures in a row. Rate-limit responses wait for the reset and don't count.
+var errTimedOut = errors.New("timeout-minutes reached")
+
+// waitForDecision polls the issue until an approver decides, ctx is cancelled,
+// or the deadline passes. A failed poll is retried; the wait ends with an error
+// only after maxFailedPolls failures in a row. Rate-limit responses wait for
+// the reset and don't count.
 func (a *approvalEnvironment) waitForDecision(ctx context.Context, pollingInterval time.Duration) decision {
+	waitCtx := ctx
+	if !a.deadline.IsZero() {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithDeadlineCause(ctx, a.deadline, errTimedOut)
+		defer cancel()
+	}
+	// ended runs when waitCtx is done: a deadline gets one last look, a signal doesn't.
+	ended := func() decision {
+		if errors.Is(context.Cause(waitCtx), errTimedOut) {
+			return a.finalPoll(ctx)
+		}
+		return decision{outcome: outcomeCancelled}
+	}
+
 	failures := 0
 	lastHeartbeat := time.Now()
 	for polls := 0; ; polls++ {
-		d, err := a.poll(ctx, polls)
+		d, err := a.poll(waitCtx, polls)
 		if err == nil && d.outcome != "" {
 			return d
 		}
-		if ctx.Err() != nil {
-			return decision{outcome: outcomeCancelled}
+		if waitCtx.Err() != nil {
+			return ended()
 		}
 
 		wait := pollingInterval
@@ -90,6 +108,9 @@ func (a *approvalEnvironment) waitForDecision(ctx context.Context, pollingInterv
 		case rateLimited > 0:
 			wait = max(rateLimited, pollingInterval)
 			fmt.Printf("GitHub API rate limit reached; waiting %s: %v\n", wait.Round(time.Second), err)
+			if !a.deadline.IsZero() && time.Until(a.deadline) < wait {
+				fmt.Println("The approval deadline comes before the rate limit resets.")
+			}
 		default:
 			failures++
 			fmt.Printf("Poll failed (%d of %d in a row): %s\n", failures, maxFailedPolls, describeAPIError(err))
@@ -105,12 +126,48 @@ func (a *approvalEnvironment) waitForDecision(ctx context.Context, pollingInterv
 
 		timer := time.NewTimer(wait)
 		select {
-		case <-ctx.Done():
+		case <-waitCtx.Done():
 			timer.Stop()
-			return decision{outcome: outcomeCancelled}
+			return ended()
 		case <-timer.C:
 		}
 	}
+}
+
+// finalPoll looks once more at the deadline, so a decision made just before
+// it still counts; comments after the cutoff are ignored. It skips go-github's
+// local rate-limit check and always checks the issue state. A failure, or a
+// cancel signal during it, still ends as timed-out.
+func (a *approvalEnvironment) finalPoll(ctx context.Context) decision {
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, github.BypassRateLimitCheck, true), requestTimeout)
+	defer cancel()
+	d, err := a.poll(ctx, issueStateCheckEvery-1)
+	switch {
+	case err != nil:
+		fmt.Printf("Final check at the deadline failed: %s; treating as timed out\n", describeAPIError(err))
+	case d.outcome == outcomeApproved || d.outcome == outcomeDenied:
+		fmt.Printf("Final check at the deadline found a decision: %s\n", d.outcome)
+		return d
+	default:
+		fmt.Println("Final check at the deadline: no decision")
+	}
+	return decision{outcome: outcomeTimedOut, tally: a.lastTally}
+}
+
+// beforeCutoff drops comments created or edited after the deadline, by
+// GitHub's clock.
+func (a *approvalEnvironment) beforeCutoff(comments []*github.IssueComment) []*github.IssueComment {
+	if a.cutoff.IsZero() {
+		return comments
+	}
+	kept := make([]*github.IssueComment, 0, len(comments))
+	for _, c := range comments {
+		if c.GetCreatedAt().After(a.cutoff) || c.GetUpdatedAt().After(a.cutoff) {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	return kept
 }
 
 // poll reads the issue once. A zero decision means still pending.
@@ -120,7 +177,7 @@ func (a *approvalEnvironment) poll(ctx context.Context, n int) (decision, error)
 		return decision{}, err
 	}
 
-	t, err := approvalFromComments(comments, a.issueApprovers, a.minimumApprovals, a.allowCommentReasons, a.issueBodyCommentIDs)
+	t, err := approvalFromComments(a.beforeCutoff(comments), a.issueApprovers, a.minimumApprovals, a.allowCommentReasons, a.issueBodyCommentIDs)
 	if err != nil {
 		fmt.Printf("error reading approval from comments: %v\n", err)
 		return decision{outcome: outcomeError}, nil
@@ -149,6 +206,9 @@ func (a *approvalEnvironment) heartbeat() {
 	msg := fmt.Sprintf("Still waiting for approval: %d of %d approvals", len(a.lastTally.approvals), a.requiredApprovals())
 	if names := a.lastTally.approvers(); len(names) > 0 {
 		msg += " (" + strings.Join(names, ", ") + ")"
+	}
+	if !a.deadline.IsZero() {
+		msg += fmt.Sprintf("; times out %s (in %s)", a.deadline.UTC().Format(time.RFC3339), time.Until(a.deadline).Round(time.Minute))
 	}
 	msg += ": " + a.approvalIssue.GetHTMLURL()
 	if a.lastRate.Limit > 0 {
@@ -200,6 +260,8 @@ func (a *approvalEnvironment) closingComment(d decision) string {
 		return fmt.Sprintf("Request denied. Closing issue %s workflow.", action)
 	case outcomeCancelled:
 		return "Workflow cancelled, closing issue."
+	case outcomeTimedOut:
+		return fmt.Sprintf("No decision before the deadline (%s); %d of %d approvals. Closing issue and failing workflow; re-run the job to ask again.", a.deadline.UTC().Format("2006-01-02 15:04 UTC"), len(d.tally.approvals), a.requiredApprovals())
 	default:
 		return "The approval check failed with an error. Closing issue and failing workflow; see the workflow run log for details."
 	}
@@ -377,6 +439,10 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 	failOnDenial := parseBoolInput(envVarFailOnDenial, true, &errs)
 	closeIssueMeansDenial := parseBoolInput(envVarCloseIssueMeansDenial, false, &errs)
 	allowCommentReasons := parseBoolInput(envVarAllowCommentReasons, false, &errs)
+	timeoutMinutes := parseIntInput(envVarTimeoutMinutes, 0, 1, &errs)
+	if timeoutMinutes > maxTimeoutMinutes {
+		errs = append(errs, fmt.Errorf("input timeout-minutes must be at most %d (35 days, the longest a workflow run can last), got %d", maxTimeoutMinutes, timeoutMinutes))
+	}
 	pollingInterval := time.Duration(parseIntInput(envVarPollingIntervalSeconds, int(defaultPollingInterval/time.Second), 1, &errs)) * time.Second
 	runID, err := strconv.Atoi(os.Getenv(envVarRunID))
 	if err != nil {
@@ -436,6 +502,7 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 	if err != nil {
 		return nil, 0, fmt.Errorf("error creating approval environment: %w", err)
 	}
+	apprv.timeout = time.Duration(timeoutMinutes) * time.Minute
 	return apprv, pollingInterval, nil
 }
 
