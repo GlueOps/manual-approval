@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -50,33 +51,29 @@ func readWords(envVar string) []string {
 	return words
 }
 
-// wordKey is what a comment has to match: case is ignored, and so are trailing
-// "." and "!", which the match pattern allows anyway.
-func wordKey(word string) string {
-	return strings.ToLower(strings.TrimRight(word, ".!"))
+// trimWord drops the trailing "." and "!" that the match pattern allows anyway.
+func trimWord(word string) string {
+	return strings.TrimRight(word, ".!")
 }
 
 // checkWords rejects words that can't match as written, and any word that is
 // both an approve and a deny word: approval is checked first, so it would win.
+// EqualFold folds case the same way the matcher's (?i) does.
 func checkWords(approved, denied []string) error {
 	var errs []error
-	for _, words := range [][]string{approved, denied} {
-		for _, word := range words {
-			switch {
-			case strings.ContainsAny(word, "\r\n"):
-				errs = append(errs, fmt.Errorf("word %q contains a line break; words must be on one line", word))
-			case wordKey(word) == "":
-				errs = append(errs, fmt.Errorf("word %q is only punctuation, so a bare \".\" or \"!\" comment would match it; remove it", word))
-			}
+	for _, word := range slices.Concat(approved, denied) {
+		switch {
+		case strings.ContainsAny(word, "\r\n"):
+			errs = append(errs, fmt.Errorf("word %q contains a line break; words must be on one line", word))
+		case trimWord(word) == "":
+			errs = append(errs, fmt.Errorf("word %q is only punctuation, so a bare \".\" or \"!\" comment would match it; remove it", word))
 		}
 	}
-	deniedByKey := make(map[string]string, len(denied))
-	for _, word := range denied {
-		deniedByKey[wordKey(word)] = word
-	}
-	for _, word := range approved {
-		if other, ok := deniedByKey[wordKey(word)]; ok {
-			errs = append(errs, fmt.Errorf("%q is an approve word and %q is a deny word, and a comment matches both; remove one", word, other))
+	for _, a := range approved {
+		for _, d := range denied {
+			if strings.EqualFold(trimWord(a), trimWord(d)) {
+				errs = append(errs, fmt.Errorf("%q is an approve word and %q is a deny word, and a comment matches both; remove one", a, d))
+			}
 		}
 	}
 	return errors.Join(errs...)

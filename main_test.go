@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -393,9 +395,8 @@ func TestClosedIssueMeansDenial(t *testing.T) {
 	}
 }
 
-// runWithFake runs the action against a fake API with fail-on-denial false and
-// returns the fake after checking the exit code is 1.
-func runWithFake(t *testing.T, env map[string]string, setup ...func(*fakeAPI)) *fakeAPI {
+// setFakeEnv points the action's inputs at a fake API (fail-on-denial false).
+func setFakeEnv(t *testing.T, env map[string]string, setup ...func(*fakeAPI)) *fakeAPI {
 	t.Helper()
 	f := &fakeAPI{t: t, issueState: "open"}
 	for _, s := range setup {
@@ -414,17 +415,83 @@ func runWithFake(t *testing.T, env map[string]string, setup ...func(*fakeAPI)) *
 		envVarExcludeWorkflowInitiatorAsApprover: "false",
 		envVarFailOnDenial:                       "false",
 	}
-	for k, v := range env {
-		base[k] = v
-	}
+	maps.Copy(base, env)
 	for k, v := range base {
 		t.Setenv(k, v)
 	}
 	setOrUnset(t, "GITHUB_SERVER_URL", "")
+	return f
+}
+
+// runWithFake runs the action against a fake API and checks the exit code is 1.
+func runWithFake(t *testing.T, env map[string]string, setup ...func(*fakeAPI)) *fakeAPI {
+	t.Helper()
+	f := setFakeEnv(t, env, setup...)
 	if code := run(waitCtx(t)); code != 1 {
 		t.Fatalf("got exit %d, want 1", code)
 	}
 	return f
+}
+
+// keepWords restores the package word lists after a test that loads inputs.
+func keepWords(t *testing.T) {
+	approved, denied := approvedWords, deniedWords
+	t.Cleanup(func() { approvedWords, deniedWords = approved, denied })
+}
+
+func TestLoadEnvironmentUsesAdditionalWords(t *testing.T) {
+	keepWords(t)
+	setFakeEnv(t, map[string]string{envVarAdditionalApprovedWords: "shipit", envVarAdditionalDeniedWords: "nope"})
+	if _, _, err := loadEnvironment(waitCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	approved, _ := isApproved("shipit")
+	denied, _ := isDenied("nope")
+	if !approved || !denied {
+		t.Fatalf("got approved=%t denied=%t, want both true", approved, denied)
+	}
+}
+
+func TestRunRejectsConflictingWordsBeforeCreatingIssue(t *testing.T) {
+	keepWords(t)
+	var f *fakeAPI
+	out := captureStdout(t, func() { f = runWithFake(t, map[string]string{envVarAdditionalApprovedWords: "No"}) })
+	if got := f.writes(); len(got) != 0 {
+		t.Fatalf("got writes %v, want none", got)
+	}
+	if !strings.Contains(out, `::error::"No" is an approve word`) {
+		t.Fatalf("output %q lacks the clash error", out)
+	}
+}
+
+func TestPrintErrorEscapes(t *testing.T) {
+	out := captureStdout(t, func() { printError(errors.New("100% bad\r\n::add-mask::x")) })
+	want := "::error::100%25 bad%0D\n::error::::add-mask::x\n"
+	if out != want {
+		t.Fatalf("got %q, want %q", out, want)
+	}
+}
+
+func captureStdout(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	func() {
+		defer func() { os.Stdout = old }()
+		f()
+	}()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }
 
 func TestRunClosesIssueWhenBodyCommentFails(t *testing.T) {

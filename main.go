@@ -300,8 +300,8 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 		return nil, 0, err
 	}
 
-	approved := append(slices.Clone(approvedWords), readWords(envVarAdditionalApprovedWords)...)
-	denied := append(slices.Clone(deniedWords), readWords(envVarAdditionalDeniedWords)...)
+	approved := slices.Concat(approvedWords, readWords(envVarAdditionalApprovedWords))
+	denied := slices.Concat(deniedWords, readWords(envVarAdditionalDeniedWords))
 	if err := checkWords(approved, denied); err != nil {
 		return nil, 0, err
 	}
