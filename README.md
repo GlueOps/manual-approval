@@ -13,6 +13,25 @@ Pause a GitHub Actions workflow until approvers approve it by commenting on an i
 3. Once enough approvers approve, the step passes. If one denies first, it fails (unless `fail-on-denial: false`). Once an approval counts, that approver's later comments, deny included, are ignored; editing or deleting the approving comment before enough approvals are in still changes the count.
 4. The action closes the issue with a comment saying how it ended.
 
+## How this fork differs
+
+Compared with upstream [`trstringer/manual-approval@v1`](https://github.com/trstringer/manual-approval). Inputs keep their names; to switch, see [Migrating from upstream](#migrating-from-upstream).
+
+| Area | Upstream v1 | This fork | What it means for you |
+|---|---|---|---|
+| What runs | A prebuilt image pulled by tag; the tag can be moved after a release | Built from this repo's Dockerfile at the commit you pin, with base images pinned by digest and Go modules vendored | Pinning a commit SHA pins every line of code that runs. Each run spends 25 to 40 seconds building. |
+| Versions | Moving `@v1` tag | No moving tags; pin the SHA of a release tag | You choose when to upgrade (Renovate or Dependabot can do it). |
+| GitHub API fails while waiting | Reported as `denied`; with `fail-on-denial: false` the step passed; issue left open | Retries; after 6 failed polls in a row ends as `error`, always fails, closes the issue | An outage can't wave a deploy through. |
+| `timeout-minutes` input | Ignored | Stops waiting and fails as `timed-out`; comments after the deadline don't count | Timeouts work. If you still set it from upstream, it now takes effect. |
+| Run cancelled or step timed out | Handled SIGINT only; no `approval-status` | Handles SIGINT and SIGTERM, reports `cancelled`, closes the issue | No issues left open asking for approval of a dead run. |
+| `approval-status` values | `approved`, `denied` | Also `timed-out`, `cancelled`, `error` | Gate later steps on `== 'approved'`. |
+| Custom words | Regular expressions; a trailing comma made a bare `.` count as approval | Matched literally; empty entries ignored; a word that's both approve and deny is rejected | A typo in your word list can't create an approval. |
+| Bad inputs | Some, like `@alice` or a negative minimum, opened an issue that could never be approved | Every input is checked before the issue opens, and all problems are reported at once | Mistakes fail fast with a clear message. |
+| Same approver in different case | `alice` and `Alice` could count as two approvals | Counts once | One person can't meet a minimum of 2 alone. |
+| Team the token can't read | Treated as a username, so whoever owned that login could approve | Rejected unless that login can be assigned issues in the repo | Team gates need a token with organization Members: read. |
+| Who approved | Not reported | `approved-by` output, plus a log of each approval with its link and time | You can check or record who approved. |
+| Rate limits | Polled at full cost; a rate-limit error ended the wait | Waits for the reset; unchanged polls use conditional requests that don't count against the limit | Long waits use far less of the token's hourly quota. |
+
 ## Pinning a version
 
 There is no `@v1` or `@v2` tag to follow. Pin the commit SHA of a release tag:
@@ -163,19 +182,7 @@ Tokens expire: an App installation token after 1 hour, `GITHUB_TOKEN` after 24 h
 3. Make every check of `approval-status` compare against `'approved'`; it can now also be `timed-out`, `cancelled` or `error`.
 4. Remove `timeout-minutes` from `with:` unless you want it to take effect.
 
-Differences from `trstringer/manual-approval@v1`:
-
-| | Upstream v1 | This fork |
-|---|---|---|
-| Image | Prebuilt image by tag | Built from this repo's Dockerfile at the pinned commit |
-| API failure while waiting | Reported as `denied` (the step passed with `fail-on-denial: false`), issue left open | `error` after 6 failed polls in a row, always fails, issue closed |
-| `timeout-minutes` input | Ignored | Times out as `timed-out`. Remove it if you relied on it doing nothing. |
-| Cancel | SIGINT only, no `approval-status` | SIGINT and SIGTERM, `cancelled`, issue closed |
-| Custom words | Regular expressions; a trailing comma let a bare `.` approve | Literal; empty entries ignored; conflicts rejected |
-| Invalid approvers or minimum | Some waited forever | Rejected before the issue is opened |
-| Same person listed twice in different case | Could count twice | Counts once |
-| Team the token can't read | Treated as a username, which anyone owning that login could approve as | Rejected unless that login can be assigned issues |
-| `approved-by` output | none | Added |
+See [How this fork differs](#how-this-fork-differs) for what changes.
 
 ## Limitations
 
