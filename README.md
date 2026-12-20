@@ -15,22 +15,24 @@ Pause a GitHub Actions workflow until approvers approve it by commenting on an i
 
 ## How this fork differs
 
-Compared with upstream [`trstringer/manual-approval@v1`](https://github.com/trstringer/manual-approval). Inputs keep their names; to switch, see [Migrating from upstream](#migrating-from-upstream).
+If you're coming from upstream [`trstringer/manual-approval@v1`](https://github.com/trstringer/manual-approval), this is what changes. Inputs keep their names. Rows marked **Action** may need a change in your workflow; see [Migrating from upstream](#migrating-from-upstream).
 
 | Area | Upstream v1 | This fork | What it means for you |
 |---|---|---|---|
-| What runs | A prebuilt image pulled by tag; the tag can be moved after a release | Built from this repo's Dockerfile at the commit you pin, with base images pinned by digest and Go modules vendored | Pinning a commit SHA pins every line of code that runs. Each run spends 25 to 40 seconds building. |
-| Versions | Moving `@v1` tag | No moving tags; pin the SHA of a release tag | You choose when to upgrade (Renovate or Dependabot can do it). |
-| GitHub API fails while waiting | Reported as `denied`; with `fail-on-denial: false` the step passed; issue left open | Retries; after 6 failed polls in a row ends as `error`, always fails, closes the issue | An outage can't wave a deploy through. |
-| `timeout-minutes` input | Ignored | Stops waiting and fails as `timed-out`; comments after the deadline don't count | Timeouts work. If you still set it from upstream, it now takes effect. |
-| Run cancelled or step timed out | Handled SIGINT only; no `approval-status` | Handles SIGINT and SIGTERM, reports `cancelled`, closes the issue | No issues left open asking for approval of a dead run. |
-| `approval-status` values | `approved`, `denied` | Also `timed-out`, `cancelled`, `error` | Gate later steps on `== 'approved'`. |
+| `approval-status` values | `approved`, `denied` | Also `timed-out`, `cancelled`, `error` | **Action:** check `== 'approved'`, not `!= 'denied'`; a timeout or error would pass that check. |
+| `timeout-minutes` input (under `with:`) | Ignored | Stops waiting and fails as `timed-out`; comments after the deadline don't count | **Action:** if you still set it from upstream, it now takes effect. |
+| Team the token can't read | Treated as a username, so whoever owned that login could approve | Rejected unless that login can be assigned issues in the repo | **Action:** `GITHUB_TOKEN` can't read teams; use an App token with organization Members: read ([Tokens](#tokens)). |
+| What runs | A prebuilt image pulled by a tag that can be moved | Built from this repo's Dockerfile at the commit you pin | **Action:** needs a Linux runner that can build images and reach `mirror.gcr.io` and `gcr.io`; adds 25 to 40 seconds ([Runner requirements](#runner-requirements)). |
+| GitHub API fails while waiting | Reported as `denied`; with `fail-on-denial: false` the step passed | After 6 failed polls in a row: `error`, always fails, issue closed | An outage can't wave a deploy through. |
 | Custom words | Regular expressions; a trailing comma made a bare `.` count as approval | Matched literally; empty entries ignored; a word that's both approve and deny is rejected | A typo in your word list can't create an approval. |
-| Bad inputs | Some, like `@alice` or a negative minimum, opened an issue that could never be approved | Every input is checked before the issue opens, and all problems are reported at once | Mistakes fail fast with a clear message. |
 | Same approver in different case | `alice` and `Alice` could count as two approvals | Counts once | One person can't meet a minimum of 2 alone. |
-| Team the token can't read | Treated as a username, so whoever owned that login could approve | Rejected unless that login can be assigned issues in the repo | Team gates need a token with organization Members: read. |
+| Bad inputs | Some, like `@alice` or a negative minimum, opened an issue that could never be approved | Checked before the issue opens; format problems are reported together | Mistakes fail fast with a clear message. |
+| Run cancelled, or a job or step `timeout-minutes` hit | Closed the issue on SIGINT; no `approval-status` | Handles SIGINT and SIGTERM, reports `cancelled`, closes the issue | Later steps can tell the run was cancelled. |
 | Who approved | Not reported | `approved-by` output, plus a log of each approval with its link and time | You can check or record who approved. |
-| Rate limits | Polled at full cost; a rate-limit error ended the wait | Waits for the reset; unchanged polls use conditional requests that don't count against the limit | Long waits use far less of the token's hourly quota. |
+| Rate limits | A rate-limit error ended the wait | Waits for the reset; unchanged polls use conditional requests that don't count against the limit | Long waits use much less of the token's hourly quota. |
+| Versions | Moving `@v1` tag | No moving tags; pin the SHA of a release tag | You choose when to upgrade; Renovate or Dependabot can do it. |
+
+Base images are pinned by digest and Go modules are vendored, so the build uses no unpinned code.
 
 ## Pinning a version
 
@@ -177,12 +179,12 @@ Tokens expire: an App installation token after 1 hour, `GITHUB_TOKEN` after 24 h
 
 ## Migrating from upstream
 
+For the full list of differences, see [How this fork differs](#how-this-fork-differs).
+
 1. Replace `trstringer/manual-approval@v1` with `GlueOps/manual-approval@<commit-sha> # v2.0.0` (see [Pinning a version](#pinning-a-version)). Input names are unchanged.
 2. Check the runner can build the image: it adds 25 to 40 seconds and needs `mirror.gcr.io` and `gcr.io` (see [Runner requirements](#runner-requirements)).
 3. Make every check of `approval-status` compare against `'approved'`; it can now also be `timed-out`, `cancelled` or `error`.
 4. Remove `timeout-minutes` from `with:` unless you want it to take effect.
-
-See [How this fork differs](#how-this-fork-differs) for what changes.
 
 ## Limitations
 
