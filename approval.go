@@ -36,7 +36,8 @@ type approvalEnvironment struct {
 	// Comments from the last single-page poll, reused when GitHub answers 304.
 	commentsETag   string
 	cachedComments []*github.IssueComment
-	lastRate       github.Rate
+	// For the heartbeat.
+	lastRate github.Rate
 }
 
 func newApprovalEnvironment(client *github.Client, repoFullName, repoOwner string, runID int, approvers []string, minimumApprovals int, issueTitle, issueBody string, targetRepoOwner string, targetRepoName string, failOnDenial bool, closeIssueMeansDenial bool, allowCommentReasons bool, issueLabels []string) (*approvalEnvironment, error) {

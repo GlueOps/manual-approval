@@ -16,19 +16,17 @@ import (
 )
 
 const (
-	requestTimeout = 30 * time.Second
+	requestTimeout    = 30 * time.Second
+	heartbeatInterval = 5 * time.Minute
 	// A poll error ends the wait only after this many failed polls in a row.
 	maxFailedPolls = 6
 	// With close-issue-means-denial, the issue state is checked on every 11th poll.
 	issueStateCheckEvery = 11
 )
 
-// Variables so tests can shorten them.
-var (
-	heartbeatInterval  = 5 * time.Minute
-	cleanupTimeout     = 5 * time.Second
-	cleanupCallTimeout = 2 * time.Second
-)
+// After a cancel, the runner sends SIGTERM 7.5s after SIGINT; two calls at this limit fit.
+// A variable so tests can shorten it.
+var cancelledCallTimeout = 2 * time.Second
 
 // decision is how the wait ended.
 type decision struct {
@@ -216,30 +214,27 @@ func (a *approvalEnvironment) finish(ctx context.Context, d decision) int {
 	return d.outcome.exitCode(a.failOnDenial)
 }
 
-// closeIssue runs even after a cancel signal, within a short budget, and closes
-// before commenting because an open issue can still be approved.
+// closeIssue runs even after a cancel signal, and closes before commenting
+// because an open issue can still be approved.
 func (a *approvalEnvironment) closeIssue(ctx context.Context, comment string, alreadyClosed bool) {
-	ctx = context.WithValue(context.WithoutCancel(ctx), github.BypassRateLimitCheck, true)
-	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
-	defer cancel()
-	call := func(f func(context.Context) error) error {
-		callCtx, cancelCall := context.WithTimeout(ctx, cleanupCallTimeout)
-		defer cancelCall()
-		return f(callCtx)
+	callTimeout := requestTimeout
+	if ctx.Err() != nil {
+		callTimeout = cancelledCallTimeout
 	}
+	base := context.WithValue(context.WithoutCancel(ctx), github.BypassRateLimitCheck, true)
 
 	if !alreadyClosed {
-		if err := call(func(ctx context.Context) error {
-			return patchIssueState(ctx, a.client, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, "closed")
-		}); err != nil {
+		callCtx, cancel := context.WithTimeout(base, callTimeout)
+		err := patchIssueState(callCtx, a.client, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, "closed")
+		cancel()
+		if err != nil {
 			fmt.Printf("error closing issue: %s\n", describeAPIError(err))
 		}
 	}
 	fmt.Println(comment)
-	if err := call(func(ctx context.Context) error {
-		_, _, err := a.client.Issues.CreateComment(ctx, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, github.IssueCommentRequest{Body: comment})
-		return err
-	}); err != nil {
+	callCtx, cancel := context.WithTimeout(base, callTimeout)
+	defer cancel()
+	if _, _, err := a.client.Issues.CreateComment(callCtx, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, github.IssueCommentRequest{Body: comment}); err != nil {
 		fmt.Printf("error commenting on issue: %s\n", describeAPIError(err))
 	}
 }
