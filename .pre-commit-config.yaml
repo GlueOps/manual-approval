@@ -9,4 +9,5 @@ repos:
   - id: end-of-file-fixer
     exclude: ^vendor/
   - id: trailing-whitespace
+    args: [--markdown-linebreak-ext=md]
     exclude: ^vendor/

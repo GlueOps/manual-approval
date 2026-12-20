@@ -42,7 +42,7 @@ CI runs the same targets, plus a smoke job that runs the image and the action (`
 
 ## Tracking upstream
 
-Check [upstream](https://github.com/trstringer/manual-approval) by hand from time to time and cherry-pick fixes worth having (`git remote add upstream https://github.com/trstringer/manual-approval`). There is no automated sync. Never take upstream's `action.yaml` image line, Dockerfile, or release process as-is.
+Check [upstream](https://github.com/trstringer/manual-approval) by hand from time to time and cherry-pick fixes worth having (`git remote add upstream https://github.com/trstringer/manual-approval`). There is no automated sync. Cherry-pick with `git cherry-pick -x`, and keep `Co-authored-by: <upstream author>` and a link to the upstream commit or PR in the squash message, so the original author keeps credit. Never take upstream's `action.yaml` image line, Dockerfile, or release process as-is.
 
 ## Decisions
 
@@ -53,10 +53,10 @@ Settled; reviewers shouldn't re-raise these.
 - **Container runs as root** (distroless static root variant). GitHub requires the default user for Docker actions.
 - **Release-please** (GlueOps template, plain `vX.Y.Z` tags); the first fork release is v2.0.0.
 - **Outcomes** (from v2): `approved` exits 0; `denied` exits 1, or 0 with `fail-on-denial: false`; `timed-out`, `cancelled` and `error` always exit 1. `0` for `minimum-approvals` means all approvers.
-- **CodeQL uses host Go** via `actions/setup-go`, an accepted exception to "everything in Docker", because CodeQL autobuild needs it.
+- **CodeQL uses host Go** via `actions/setup-go`, an accepted exception to "everything in Docker", because CodeQL traces a host `go build -mod=vendor` (manual build mode; autobuild would run `make`).
 - **harden-runner removed.** CI holds no secrets; audit mode blocks nothing and block mode is a fragile allowlist.
 - **No code owners or required approvals** on `main` for now (single maintainer). Revisit when a second maintainer joins.
-- **Dependabot:** `gomod` and the root `Dockerfile` use `fix(deps)` (they ship, so they cut a release); `/tools` uses `build(deps)` and actions `ci(deps)`.
+- **Dependabot:** `gomod` and Docker images use `fix(deps)` and cut a release. Both Dockerfiles share one Docker entry so a Go bump updates them in one PR; the cost is that a golangci-lint bump in `/tools` also cuts a release. Actions use `ci(deps)`.
 - **Accepted risks:**
   - The release-please App private key is an org secret visible to all GlueOps repos, so any org writer could read it from a branch workflow. Not raised on GlueOps/skills for now.
   - Base-image CVE fixes reach consumers only through a new release.

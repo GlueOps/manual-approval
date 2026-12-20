@@ -1,6 +1,6 @@
 version: 2
 updates:
-  # gomod and the root Dockerfile ship to consumers, so their bumps are fix(deps) and cut a release.
+  # gomod and the images ship to consumers, so their bumps are fix(deps) and cut a release.
   - package-ecosystem: gomod
     directory: /
     schedule:
@@ -14,8 +14,9 @@ updates:
       gomod:
         patterns: ["*"]
 
+  # One entry for both Dockerfiles so a Go bump lands in a single PR (CI requires matching versions).
   - package-ecosystem: docker
-    directory: /
+    directories: ["/", "/tools"]
     schedule:
       interval: weekly
     cooldown:
@@ -24,20 +25,10 @@ updates:
       prefix: fix
       include: scope
     groups:
-      image:
-        patterns: ["*"]
-
-  - package-ecosystem: docker
-    directory: /tools
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    commit-message:
-      prefix: build
-      include: scope
-    groups:
-      tools:
+      golang:
+        patterns: ["golang"]
+        group-by: dependency-name
+      images:
         patterns: ["*"]
 
   - package-ecosystem: github-actions
