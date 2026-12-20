@@ -27,14 +27,11 @@ These are case insensitive with optional punctuation either a period or an excla
 
 In all cases, `manual-approval` will close the initial GitHub issue.
 
-🖥️ Supported Runners, The action is compatible with the following runner types:
-- Linux/amd64 — 64-bit Intel/AMD (x86_64)
-- Linux/arm64 — 64-bit ARM (Apple M1)
-- Linux/arm/v8 — 64-bit ARM
+🖥️ Supported Runners: Linux runners that can build Docker images (the runner builds this action from its Dockerfile at job setup), on amd64 or arm64.
 
 🚫 Unsupported
-- Windows/amd64 — 64-bit Windows systems are currently not supported.
-- Non-Linux runners of any architecture.
+- Windows, macOS, and other non-Linux runners.
+- ARC runners in Kubernetes mode, which can't build Dockerfile actions.
 
 # v1.9.x → v1.10.0
 🚨 Update: Approval Issue Content Handling 🚨  

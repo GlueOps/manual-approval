@@ -32,7 +32,7 @@ CI runs the same targets, plus a smoke job that runs the image and the action (`
 
 - **Credits stay.** Never remove or alter the copyright notices in `LICENSE`, the credits to Thomas Stringer and the upstream contributors, or the "Forked from" notes in `README.md`. Add GlueOps lines; don't replace theirs.
 - **No published image.** `action.yaml` must keep `image: Dockerfile`. CI fails on any `docker://` reference.
-- **Pin everything.** Base images by digest (`name:tag@sha256:…`, multi-arch index digest); GitHub Actions by full commit SHA with a `# vX.Y.Z` comment; dependencies vendored. After changing `go.mod`, run `make tidy` and commit `vendor/`.
+- **Pin everything.** Base images by digest (`name:tag@sha256:…`, multi-arch index digest); GitHub Actions by full commit SHA with a `# vX.Y.Z` comment; dependencies vendored. After changing `go.mod`, run `make tidy` and commit `vendor/`. Keep the Go version in `Dockerfile` and `tools/Dockerfile` the same (CI checks).
 - **Never use `pull_request_target` or `workflow_run`.** CI builds and runs PR code; it must never get a write token or secrets.
 - **Commits and PRs.** Squash merge only. The PR title is the commit, so it must be a Conventional Commit (`feat:`, `fix:`, `build:`, `ci:`, `docs:`, `refactor:`, `test:`, `chore:`).
 - **Releases** (once release-please is added): the PR title is the changelog entry, and only `feat`, `fix` and `!` changes cut a release. Put breaking-change text in a `BEGIN_COMMIT_OVERRIDE` … `END_COMMIT_OVERRIDE` block in the PR body; release-please reads that block instead of the squash message. Don't hand-edit `CHANGELOG.md`, `version.txt` or `.release-please-manifest.json`.

@@ -33,6 +33,16 @@ jobs:
             exit 1
           fi
 
+      # Dependabot bumps the two Dockerfiles separately; CI must test the Go that ships.
+      - name: CI and the shipped image use the same Go version
+        run: |
+          shipped=$(grep -oE 'golang:[0-9.]+' Dockerfile)
+          tools=$(grep -oE 'golang:[0-9.]+' tools/Dockerfile)
+          if [ "$shipped" != "$tools" ]; then
+            echo "::error::Dockerfile uses $shipped but tools/Dockerfile uses $tools; bump both together"
+            exit 1
+          fi
+
       - name: go.mod, go.sum and vendor/ are tidy
         run: make tidy-check
 

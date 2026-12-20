@@ -2,6 +2,9 @@ GO_IMAGE   := $(shell awk '$$1 == "FROM" && $$NF == "go" {print $$2}' tools/Dock
 LINT_IMAGE := $(shell awk '$$1 == "FROM" && $$NF == "lint" {print $$2}' tools/Dockerfile)
 IMAGE      := manual-approval:dev
 
+# Bare `make` must not rewrite go.mod, go.sum or vendor/.
+.DEFAULT_GOAL := build
+
 # Read-only source mount; module and build caches live in named volumes.
 RUN_RO := docker run --rm -v "$(CURDIR)":/src:ro -w /src \
 	-v manual-approval-gomod:/go/pkg/mod -v manual-approval-gocache:/root/.cache/go-build
