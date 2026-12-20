@@ -121,23 +121,23 @@ func TestCommentLoopAllowCommentReasons(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				result := newCommentLoopChannel(ctx, apprv, time.Millisecond)
-				select {
-				case result := <-result:
-					wantExit := 0
-					wantComment := ""
-					if decision == "Denied" {
-						wantExit = 1
-					} else if allowReasons {
-						wantComment = "Approved.\nThe deployment checks explain this decision."
-					} else {
-						wantComment = "Approved"
-					}
-					if result.exitCode != wantExit || result.approvingComment != wantComment {
-						t.Fatalf("got exit %d and comment %q, want %d and %q", result.exitCode, result.approvingComment, wantExit, wantComment)
-					}
-				case <-ctx.Done():
-					t.Fatal("comment loop did not complete")
+				d := apprv.waitForDecision(ctx, time.Millisecond)
+				wantOutcome, wantComment := outcomeApproved, "Approved"
+				if decision == "Denied" {
+					wantOutcome, wantComment = outcomeDenied, ""
+				} else if allowReasons {
+					wantComment = "Approved.\nThe deployment checks explain this decision."
+				}
+				if d.outcome != wantOutcome || d.approvingComment != wantComment {
+					t.Fatalf("got %s and comment %q, want %s and %q", d.outcome, d.approvingComment, wantOutcome, wantComment)
+				}
+				t.Setenv("GITHUB_OUTPUT", "")
+				wantExit := 0
+				if decision == "Denied" {
+					wantExit = 1
+				}
+				if code := apprv.finish(ctx, d); code != wantExit {
+					t.Fatalf("got exit %d, want %d", code, wantExit)
 				}
 				mu.Lock()
 				defer mu.Unlock()
