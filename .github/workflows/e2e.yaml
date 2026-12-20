@@ -1,0 +1,110 @@
+name: E2E
+
+# Runs the real action against this repo's issues to check what unit tests
+# can't: that the runner's timeout signal reaches the container and the issue
+# is closed. Each run opens and closes two issues assigned to the approver.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Must be able to be assigned issues in this repo.
+  APPROVER: venkatamutyala
+
+jobs:
+  timeout:
+    name: timeout-minutes input
+    # Fork PRs get a read-only token and can't open issues.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Wait for an approval that never comes
+        id: gate
+        continue-on-error: true
+        uses: ./
+        with:
+          secret: ${{ github.token }}
+          approvers: ${{ env.APPROVER }}
+          issue-title: "E2E timeout test, run ${{ github.run_id }}"
+          timeout-minutes: 1
+          polling-interval-seconds: 5
+
+      - name: Timed out and closed the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.gate.outcome }}
+          STATUS: ${{ steps.gate.outputs.approval-status }}
+          ISSUE: ${{ steps.gate.outputs.issue-number }}
+        run: |
+          echo "outcome=$OUTCOME status=$STATUS issue=$ISSUE"
+          [ "$OUTCOME" = failure ] || { echo "::error::expected the step to fail, got $OUTCOME"; exit 1; }
+          [ "$STATUS" = timed-out ] || { echo "::error::expected approval-status timed-out, got '$STATUS'"; exit 1; }
+          [ -n "$ISSUE" ] || { echo "::error::no issue-number output"; exit 1; }
+          state=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state)
+          [ "$state" = closed ] || { echo "::error::issue #$ISSUE is $state, expected closed"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" --jq '.[].body' | grep -qF 'No decision before the deadline' \
+            || { echo "::error::issue #$ISSUE has no timed-out comment"; exit 1; }
+
+  cancel:
+    name: Step timeout-minutes
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      # The runner stops the step at its own timeout; the action should get the
+      # signal, report cancelled and close the issue.
+      - name: Wait until the step times out
+        id: gate
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: ./
+        with:
+          secret: ${{ github.token }}
+          approvers: ${{ env.APPROVER }}
+          issue-title: "E2E cancel test, run ${{ github.run_id }}"
+          polling-interval-seconds: 5
+
+      - name: Cancelled and closed the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.gate.outcome }}
+          STATUS: ${{ steps.gate.outputs.approval-status }}
+          ISSUE: ${{ steps.gate.outputs.issue-number }}
+        run: |
+          echo "outcome=$OUTCOME status=$STATUS issue=$ISSUE"
+          [ "$OUTCOME" = failure ] || { echo "::error::expected the step to fail, got $OUTCOME"; exit 1; }
+          [ "$STATUS" = cancelled ] || { echo "::error::expected approval-status cancelled, got '$STATUS'"; exit 1; }
+          [ -n "$ISSUE" ] || { echo "::error::no issue-number output"; exit 1; }
+          state=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state)
+          [ "$state" = closed ] || { echo "::error::issue #$ISSUE is $state, expected closed"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" --jq '.[].body' | grep -qF 'Workflow cancelled' \
+            || { echo "::error::issue #$ISSUE has no cancelled comment"; exit 1; }

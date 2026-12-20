@@ -12,7 +12,7 @@ GlueOps/manual-approval is a GitHub Action that pauses a workflow until listed a
 | `*_test.go` | Unit tests against an `httptest` fake. Never call the real GitHub API from tests. |
 | `vendor/`, `go.mod`, `go.sum` | Committed dependencies. `vendor/` is what ships. |
 | `tools/Dockerfile` | Pinned dev/CI images (Go toolchain, golangci-lint) used by the Makefile. Not shipped. |
-| `.github/workflows/` | CI, CodeQL, dependency review, Scorecard, release-please. |
+| `.github/workflows/` | CI, CodeQL, dependency review, Scorecard, release-please, and E2E (runs the real action, opening and closing issues in this repo assigned to the approver it names). |
 | `renovate.json` | Repo rules for the org's Renovate bot (dependency update PRs). |
 | `release-please-config.json`, `.release-please-manifest.json`, `CHANGELOG.md` | Release automation state, owned by release-please. |
 
