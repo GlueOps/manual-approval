@@ -19,7 +19,7 @@ If you're coming from upstream [`trstringer/manual-approval@v1`](https://github.
 
 | Area | Upstream v1 | This fork | What it means for you |
 |---|---|---|---|
-| `approval-status` values | `approved`, `denied` | Also `timed-out`, `cancelled`, `error` | **Action:** check `== 'approved'`, not `!= 'denied'`; a timeout or error would pass that check. |
+| `approval-status` values | `approved`, `denied` | Also `timed-out`, `cancelled`, `error` | **Action:** check `== 'approved'`, not `!= 'denied'`; a timeout, cancel or error would pass that check. |
 | `timeout-minutes` input (under `with:`) | Ignored | Stops waiting and fails as `timed-out`; comments after the deadline don't count | **Action:** if you still set it from upstream, it now takes effect. |
 | Team the token can't read | Treated as a username, so whoever owned that login could approve | Rejected unless that login can be assigned issues in the repo | **Action:** `GITHUB_TOKEN` can't read teams; use an App token with organization Members: read ([Tokens](#tokens)). |
 | What runs | A prebuilt image pulled by a tag that can be moved | Built from this repo's Dockerfile at the commit you pin | **Action:** needs a Linux runner that can build images and reach `mirror.gcr.io` and `gcr.io`; adds 25 to 40 seconds ([Runner requirements](#runner-requirements)). |
