@@ -61,12 +61,12 @@ inputs:
     description: >
       Stop waiting after this many minutes (1 to 50400) and fail with
       approval-status timed-out. Unset means no timeout. A step or job
-      timeout-minutes cancels the job instead, so make it longer than this.
+      timeout-minutes stops the action as cancelled, so make it longer than this.
     required: false
   allow-comment-reasons:
     description: >
-      If true, the first line must contain only the approval or denial keyword
-      with optional punctuation. An explanation can follow on later lines.
+      If true, the first line must contain only the approval or denial keyword,
+      optionally followed by "." or "!". An explanation can follow on later lines.
     required: false
     default: "false"
 outputs:

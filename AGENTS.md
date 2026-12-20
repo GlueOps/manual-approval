@@ -56,6 +56,9 @@ Settled; reviewers shouldn't re-raise these.
 - **Container runs as root** (distroless static root variant). GitHub requires the default user for Docker actions.
 - **Release-please** (GlueOps template: `public-release-please` App token scoped to this repo, plain `vX.Y.Z` tags, every commit type in the changelog). The manifest starts at upstream's last release, 1.13.1, with `bootstrap-sha` at the import commit so upstream's history isn't re-listed; `release-as: 2.0.0` makes the first fork release v2.0.0; remove it in the first PR after v2.0.0 ships, or every later release PR proposes 2.0.0 again.
 - **Outcomes** (from v2): `approved` exits 0; `denied` exits 1, or 0 with `fail-on-denial: false`; `timed-out`, `cancelled` and `error` always exit 1. `0` for `minimum-approvals` means all approvers.
+- **API failures:** the wait ends as `error` after 6 failed polls in a row (about a minute at the default 10s interval), with no extra time window. A longer GitHub outage fails the gate and approvers approve again on a new run. Rate-limit waits don't count.
+- **Timeout:** `timeout-minutes` unset means no timeout. No warnings for values over 360 or for `minimum-approvals: 0`; the README explains job timeouts and token lifetimes instead.
+- **Edited comments** keep counting until the deadline (edit forgery stays deferred); edits after the deadline don't count.
 - **CodeQL uses host Go** via `actions/setup-go`, an accepted exception to "everything in Docker", because CodeQL traces a host `go build -mod=vendor` (manual build mode; autobuild would run `make`).
 - **harden-runner removed.** CI holds no secrets; audit mode blocks nothing and block mode is a fragile allowlist.
 - **No code owners** for now (single maintainer); the org ruleset requires one approving review.
