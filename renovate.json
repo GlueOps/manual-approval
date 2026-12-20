@@ -1,14 +1,32 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "postUpdateOptions": ["gomodTidy", "gomodUpdateImportPaths"],
+  "postUpdateOptions": [
+    "gomodTidy",
+    "gomodUpdateImportPaths"
+  ],
   "pre-commit": {
-    "enabled": true
+    "enabled": false
   },
   "packageRules": [
     {
       "description": "One PR to the newest go-github major instead of one per major",
-      "matchPackageNames": ["github.com/google/go-github/**"],
+      "matchPackageNames": [
+        "github.com/google/go-github/**"
+      ],
       "separateMultipleMajor": false
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Pre-commit hooks pinned as `rev: <sha> # vX.Y.Z`: update the SHA and the comment together (the built-in pre-commit manager reads the SHA as no version and proposes tags)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.pre-commit-config\\.yaml$/"
+      ],
+      "matchStrings": [
+        "repo: https://github\\.com/(?<depName>[^\\s]+)\\s+rev: (?<currentDigest>[0-9a-f]{40}) # (?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "github-tags"
     }
   ]
 }

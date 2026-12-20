@@ -14,8 +14,8 @@ on:
   push:
     branches: ["main"]
 
-# Declare default permissions as read only.
-permissions: read-all
+# The job grants what it needs.
+permissions: {}
 
 jobs:
   analysis:
