@@ -15,6 +15,7 @@ const (
 	outcomeApproved  outcome = "approved"
 	outcomeDenied    outcome = "denied"
 	outcomeCancelled outcome = "cancelled"
+	outcomeTimedOut  outcome = "timed-out"
 	outcomeError     outcome = "error"
 )
 

@@ -57,6 +57,12 @@ inputs:
       comment will be treated as a denial. Disabled by default.
     required: false
     default: "false"
+  timeout-minutes:
+    description: >
+      Stop waiting after this many minutes (1 to 50400) and fail with
+      approval-status timed-out. Unset means no timeout. A step or job
+      timeout-minutes cancels the job instead, so make it longer than this.
+    required: false
   allow-comment-reasons:
     description: >
       If true, the first line must contain only the approval or denial keyword
@@ -69,7 +75,7 @@ outputs:
   issue-url:
     description: The URL of the issue created
   approval-status:
-    description: How the approval ended ("approved", "denied", "cancelled" or "error"). Only "approved", or "denied" with fail-on-denial false, lets the step pass.
+    description: How the approval ended ("approved", "denied", "timed-out", "cancelled" or "error"). Only "approved", or "denied" with fail-on-denial false, lets the step pass.
   approved-by:
     description: Comma-separated approvers whose approvals counted, as listed in approvers or as team members; empty unless approved
   approval-comment:

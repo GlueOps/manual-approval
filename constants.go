@@ -32,6 +32,7 @@ const (
 	envVarPollingIntervalSeconds             string = "INPUT_POLLING-INTERVAL-SECONDS"
 	envVarCloseIssueMeansDenial              string = "INPUT_CLOSE-ISSUE-MEANS-DENIAL"
 	envVarAllowCommentReasons                string = "INPUT_ALLOW-COMMENT-REASONS"
+	envVarTimeoutMinutes                     string = "INPUT_TIMEOUT-MINUTES"
 )
 
 // Built-in words; loadEnvironment appends the additional-*-words inputs.

@@ -89,7 +89,7 @@ The file method works unless the file itself is so big that after breaking it in
 
 ### Outputs
 
-* `approval-status` is how the approval ended: `approved`, `denied`, `cancelled` (the workflow was cancelled) or `error` (the GitHub API failed on 6 polls in a row). `cancelled` and `error` always fail the step, even with `fail-on-denial: false`, so gate later steps on `== 'approved'`, not `!= 'denied'`.
+* `approval-status` is how the approval ended: `approved`, `denied`, `timed-out` (no decision before `timeout-minutes`), `cancelled` (the workflow was cancelled) or `error` (the GitHub API failed on 6 polls in a row). `timed-out`, `cancelled` and `error` always fail the step, even with `fail-on-denial: false`, so gate later steps on `== 'approved'`, not `!= 'denied'`.
 * `approved-by` is a comma-separated list of the approvers whose approvals counted, in the order they approved; empty unless `approval-status` is `approved`. The run log lists each counted approval (or the denial) with its comment link and GitHub time.
 * `approval-comment` is the full comment that met the required number of approvals, including any explanation. The action logs this comment. The output is empty when there is no approval or the comment exceeds 64 KiB (UTF-8). When using the comment in a script, pass it through an environment variable.
 
@@ -146,34 +146,23 @@ jobs:
 
 ## Timeout
 
-If you'd like to force a timeout of your workflow pause, you can specify `timeout-minutes` at either the [step](https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepstimeout-minutes) level or the [job](https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idtimeout-minutes) level.
-
-> [!Note]
->
-> The `timeout-minutes` option has been removed from the `manual-approval` inputs, as it did nothing and incorrectly assured users that they were in fact
-> getting timeout behavior.  Please use one of the below two approaches instead.
->
-> If you are currently using `timeout-minutes` as a `manual-approval` input, you may see a warning, but this will not break your action.
-
-For instance, if you want your manual approval step to timeout after an hour, you could do the following:
+Set the `timeout-minutes` input to stop waiting after that many minutes (a whole number from 1 to 50400). Unset means no timeout: the action waits until the job is cancelled or hits its own timeout.
 
 ```yaml
-jobs:
-  approval:
-    steps:
-      - uses: trstringer/manual-approval@v1
-        timeout-minutes: 60
-    ...
+steps:
+  - uses: GlueOps/manual-approval@<release-commit-sha> # v2.0.0 or later
+    with:
+      secret: ${{ github.TOKEN }}
+      approvers: user1,user2
+      timeout-minutes: 60
 ```
-or 
-```yaml
-jobs:
-  approval:
-    timeout-minutes: 10
-    steps:
-      - uses: trstringer/manual-approval@v1
 
-```
+- The deadline starts when the issue is created, and the issue shows when it expires.
+- At the deadline the action checks the issue once more, so a decision made just before it still counts. Comments posted or edited after the deadline (by GitHub's clock) don't count.
+- With no decision, `approval-status` is `timed-out`, the issue is closed with a comment, and the step fails, whatever `fail-on-denial` says.
+- A step or job `timeout-minutes` cancels the job instead, which reports `cancelled`. If you set one, make it a few minutes longer than the input. Jobs default to 360 minutes on every runner type, and GitHub-hosted jobs can't run longer than that.
+- Tokens expire: a GitHub App installation token after an hour, `GITHUB_TOKEN` after 24 hours. With a longer wait, polls start failing and the action ends with `error`, not `timed-out`.
+- Self-hosted jobs can't run longer than 5 days (7200 minutes), so a larger value only helps if the whole workflow run allows it.
 
 ## Permissions
 
