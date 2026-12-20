@@ -8,9 +8,9 @@
 
 Pause a GitHub Actions workflow until approvers approve it by commenting on an issue. Unlike [environment reviews](https://docs.github.com/en/actions/managing-workflow-runs/reviewing-deployments), it needs no environments and works on private repositories without GitHub Enterprise.
 
-1. The action opens an issue that lists the approvers and assigns them.
+1. The action opens an issue that lists the approvers and assigns them. Approvers need at least read access to the repository the issue is opened in.
 2. Approvers comment an approve word (`approve`, `approved`, `lgtm`, `yes`) or a deny word (`deny`, `denied`, `no`). Case doesn't matter, and a trailing `.` or `!` is fine.
-3. Once enough approvers approve, the step passes. If one denies, it fails (unless `fail-on-denial: false`).
+3. Once enough approvers approve, the step passes. If one denies first, it fails (unless `fail-on-denial: false`). An approval can't be withdrawn: once it counts, that approver's later comments, deny included, are ignored.
 4. The action closes the issue with a comment saying how it ended.
 
 ## Pinning a version
@@ -29,15 +29,14 @@ Only pin SHAs that a release tag in this repo points to: a commit from any fork 
 
 ## Quickstart
 
-The runner builds the action's image during **Set up job**, even if the approval step is later skipped, so put the approval in its own job:
+Put the approval in its own job: the runner builds the action's image during **Set up job**, even if the approval step is later skipped. It needs a Linux runner that can build Docker images (see [Runner requirements](#runner-requirements)).
 
 ```yaml
-permissions:
-  issues: write
-
 jobs:
   approve:
     runs-on: ubuntu-latest
+    permissions:
+      issues: write # all the gate needs
     timeout-minutes: 70
     outputs:
       approved-by: ${{ steps.approval.outputs.approved-by }}
@@ -60,6 +59,12 @@ jobs:
           APPROVED_BY: ${{ needs.approve.outputs.approved-by }}
 ```
 
+## Runner requirements
+
+- Linux runners that can build Docker images, amd64 or arm64. Windows and macOS runners aren't supported.
+- ARC runners in Kubernetes mode can't build Dockerfile actions and aren't supported.
+- The build pulls its base images from `mirror.gcr.io` and `gcr.io`; the action then talks only to the GitHub API. Building adds about 25 to 40 seconds to the job.
+
 ## Outcomes
 
 | `approval-status` | When | Step result |
@@ -70,7 +75,7 @@ jobs:
 | `cancelled` | The run was cancelled, or a step or job `timeout-minutes` fired | always fails |
 | `error` | The GitHub API failed on 6 polls in a row, or another error after the issue was opened | always fails |
 
-Gate later steps on `approval-status == 'approved'`, never on `!= 'denied'`: with `continue-on-error` or `if: always()`, the other failing outcomes would get through. Input errors stop the step before any issue is opened, and then no outputs are set.
+Gate later steps on `approval-status == 'approved'`, never on `!= 'denied'`: with `continue-on-error` or `if: always()`, the other failing outcomes would get through. If the step fails before the issue exists (an input error, an unreadable body file, or an issue that can't be created, for example without `issues: write`), no outputs are set.
 
 ## Inputs
 
@@ -94,11 +99,11 @@ Gate later steps on `approval-status == 'approved'`, never on `!= 'denied'`: wit
 | `target-repository` | this repo | Open the issue in another repository (set both target inputs). |
 | `target-repository-owner` | this owner | Owner of `target-repository`. |
 
-The action checks every input before opening the issue and reports all problems at once. For example: an approver like `@alice`, `org/team` or names separated by spaces instead of commas; no approvers left after team expansion and initiator exclusion; a `minimum-approvals` below 0 or above the number of unique approvers; or a value it can't parse. Empty entries, such as a trailing comma, are ignored.
+The action checks every input before opening the issue and reports all format problems at once. For example: an approver like `@alice`, `org/team` or names separated by spaces instead of commas; no approvers left after team expansion and initiator exclusion; a `minimum-approvals` below 0 or above the number of unique approvers; or a value it can't parse. Empty entries, such as a trailing comma, are ignored.
 
 **Words** are matched literally (not as regular expressions), ignoring case and a trailing `.` or `!` in the comment. Emoji work too; GitHub stores some as text (`:shipit:`) and some as Unicode (✅), so copy them out of a real comment. A word that is only punctuation, contains a line break, or is both an approve and a deny word (built-in words included) is rejected.
 
-**Issue body:** long text is split into 65,536-character comments. A very large file means many API calls and can hit GitHub's secondary rate limit; keep files under about 125 KB.
+**Issue body:** long text is split into 64 KiB comments. A very large file means many API calls and can hit GitHub's secondary rate limit; keep files under about 125 KB.
 
 ## Outputs
 
@@ -123,8 +128,8 @@ Set `timeout-minutes` to stop waiting after that many minutes. Unset means no ti
 
 - The deadline starts when the issue is created, and the issue shows when it expires.
 - At the deadline the action checks the issue once more, so a decision made just before it still counts. Comments posted or edited after the deadline (by GitHub's clock) don't count.
-- With no decision, `approval-status` is `timed-out`, the issue is closed with a comment saying how many approvals came in, and the step fails, whatever `fail-on-denial` says.
-- A step or job `timeout-minutes` cancels the job instead, which reports `cancelled`. If you set one, make it a few minutes longer than the input. Jobs default to 360 minutes on every runner type, and GitHub-hosted jobs can't run longer than that; self-hosted jobs stop after 5 days.
+- With no decision, the issue is closed with a comment saying how many approvals came in, and the step fails as `timed-out`.
+- A step or job `timeout-minutes` stops the action, which reports `cancelled`. If you set one, make it a few minutes longer than the input. Jobs default to 360 minutes on every runner type, and GitHub-hosted jobs can't run longer than that; self-hosted jobs stop after 5 days.
 
 ## Tokens
 
@@ -134,27 +139,29 @@ Set `timeout-minutes` to stop waiting after that many minutes. Unset means no ti
 | Issue in another repo | GitHub App token or fine-grained PAT | Issues: read and write on the target repo |
 | Team approvers | GitHub App token | Issues: read and write, plus organization Members: read |
 
-Without Members: read, a team entry is treated as a username that can never approve, so the gate waits until it times out. Tokens expire: an App installation token after 1 hour, `GITHUB_TOKEN` after 24 hours. A longer wait ends with `error` (the polls start failing), not `timed-out`.
+Teams are looked up in the organization that owns the workflow's repository. If the lookup fails (no Members: read, a team in another org, or an API error), the entry is treated as a plain username: whoever owns a GitHub account with that login can approve, and on a public repository that can be anyone. Give team gates a token with Members: read.
+
+Tokens expire: an App installation token after 1 hour, `GITHUB_TOKEN` after 24 hours. A longer wait ends with `error` (the polls start failing), not `timed-out`, and the issue stays open because the token can no longer close it.
 
 ```yaml
 - id: token
   uses: actions/create-github-app-token@<commit-sha> # v3.x
   with:
-    app-id: ${{ secrets.APP_ID }}
+    client-id: ${{ vars.APP_CLIENT_ID }}
     private-key: ${{ secrets.APP_PRIVATE_KEY }}
 - uses: GlueOps/manual-approval@<commit-sha> # v2.0.0
   with:
     secret: ${{ steps.token.outputs.token }}
     approvers: release-team
+    timeout-minutes: 50 # under the 1-hour App token lifetime
 ```
 
-## Runner requirements
-
-- Linux runners that can build Docker images, amd64 or arm64. Windows and macOS runners aren't supported.
-- ARC runners in Kubernetes mode can't build Dockerfile actions and aren't supported.
-- The build pulls its base images from `mirror.gcr.io` and `gcr.io`; the action then talks only to the GitHub API. Building adds about 25 to 40 seconds to the job.
-
 ## Migrating from upstream
+
+1. Replace `trstringer/manual-approval@v1` with `GlueOps/manual-approval@<commit-sha> # v2.0.0` (see [Pinning a version](#pinning-a-version)). Input names are unchanged.
+2. Check the runner can build the image: it adds 25 to 40 seconds and needs `mirror.gcr.io` and `gcr.io` (see [Runner requirements](#runner-requirements)).
+3. Make every check of `approval-status` compare against `'approved'`; it can now also be `timed-out`, `cancelled` or `error`.
+4. Remove `timeout-minutes` from `with:` unless you want it to take effect.
 
 Differences from `trstringer/manual-approval@v1`:
 
@@ -175,8 +182,8 @@ Differences from `trstringer/manual-approval@v1`:
 - GitHub allows 10 assignees per issue, and teams can't be assigned, only their members.
 - Only the first 30 members of a team are read.
 - A hard kill (SIGKILL, a lost runner) can leave the issue open.
-- Anyone who can edit comments in the repository can edit an approver's comment before the deadline; the log marks edited comments.
-- On a re-run, `exclude-workflow-initiator-as-approver` drops the person who started the original run, not the person who re-ran it.
+- Anyone with write access, and any token with `issues: write` on the repository (other workflows, Apps), can edit an approver's comment before the deadline; the log marks edited comments.
+- On a re-run, `exclude-workflow-initiator-as-approver` drops the person who started the original run, not the person who re-ran it, so whoever re-ran it can approve their own re-run.
 
 ## Development
 
