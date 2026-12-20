@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -242,6 +243,15 @@ func (a *approvalEnvironment) closeIssue(ctx context.Context, comment string, al
 	}
 }
 
+// printError prints one GitHub Actions error annotation per line of err.
+// Escaping stops an input value from starting its own workflow command.
+func printError(err error) {
+	escape := strings.NewReplacer("%", "%25", "\r", "%0D")
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		fmt.Println("::error::" + escape.Replace(line))
+	}
+}
+
 func newGithubClient() (*github.Client, error) {
 	opts := []github.ClientOptionsFunc{github.WithAuthToken(os.Getenv(envVarToken)), github.WithTimeout(requestTimeout)}
 	serverUrl, serverUrlPresent := os.LookupEnv("GITHUB_SERVER_URL")
@@ -289,6 +299,13 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 	if err := validateInput(); err != nil {
 		return nil, 0, err
 	}
+
+	approved := append(slices.Clone(approvedWords), readWords(envVarAdditionalApprovedWords)...)
+	denied := append(slices.Clone(deniedWords), readWords(envVarAdditionalDeniedWords)...)
+	if err := checkWords(approved, denied); err != nil {
+		return nil, 0, err
+	}
+	approvedWords, deniedWords = approved, denied
 
 	targetRepoName := os.Getenv(envVarTargetRepo)
 	targetRepoOwner := os.Getenv(envVarTargetRepoOwner)
@@ -386,7 +403,7 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 func run(ctx context.Context) int {
 	apprv, pollingInterval, err := loadEnvironment(ctx)
 	if err != nil {
-		fmt.Println(err)
+		printError(err)
 		return 1
 	}
 

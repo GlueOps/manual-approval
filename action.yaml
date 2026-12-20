@@ -30,11 +30,11 @@ inputs:
     required: false
     default: 'false'
   additional-approved-words:
-    description: Comma separated list of words that can be used to approve beyond the defaults.
+    description: Comma separated list of words that can be used to approve beyond the defaults. Matched literally, ignoring case.
     required: false
     default: ''
   additional-denied-words:
-    description: Comma separated list of words that can be used to deny beyond the defaults.
+    description: Comma separated list of words that can be used to deny beyond the defaults. Matched literally, ignoring case.
     required: false
     default: ''
   target-repository-owner:

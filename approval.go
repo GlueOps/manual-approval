@@ -333,7 +333,7 @@ func approversIndex(approvers []string, name string) int {
 
 func isApproved(commentBody string) (bool, error) {
 	for _, approvedWord := range approvedWords {
-		re, err := regexp.Compile(fmt.Sprintf("(?i)^%s[.!]*\n*\\s*$", approvedWord))
+		re, err := regexp.Compile(fmt.Sprintf("(?i)^%s[.!]*\n*\\s*$", regexp.QuoteMeta(approvedWord)))
 		if err != nil {
 			fmt.Printf("Error parsing. %v", err)
 			return false, err
@@ -351,7 +351,7 @@ func isApproved(commentBody string) (bool, error) {
 
 func isDenied(commentBody string) (bool, error) {
 	for _, deniedWord := range deniedWords {
-		re, err := regexp.Compile(fmt.Sprintf("(?i)^%s[.!]*\n*\\s*$", deniedWord))
+		re, err := regexp.Compile(fmt.Sprintf("(?i)^%s[.!]*\n*\\s*$", regexp.QuoteMeta(deniedWord)))
 		if err != nil {
 			fmt.Printf("Error parsing. %v", err)
 			return false, err
