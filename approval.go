@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/google/go-github/v43/github"
+	"github.com/google/go-github/v93/github"
 )
 
 type approvalEnvironment struct {
@@ -112,20 +112,20 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 		Number  int    `json:"number"`
 		HTMLURL string `json:"html_url"`
 	}
-	req, err := a.client.NewRequest("POST",
+	req, err := a.client.NewRequest(ctx, "POST",
 		fmt.Sprintf("repos/%s/%s/issues", a.targetRepoOwner, a.targetRepoName),
-		&github.IssueRequest{
-			Title:     &issueTitle,
+		&github.CreateIssueRequest{
+			Title:     issueTitle,
 			Body:      &issueBody,
-			Assignees: &a.issueApprovers,
-			Labels:    &a.issueLabels,
+			Assignees: a.issueApprovers,
+			Labels:    a.issueLabels,
 		},
 	)
 	if err != nil {
 		return err
 	}
 	var created createIssueResponse
-	if _, err = a.client.Do(ctx, req, &created); err != nil {
+	if _, err = a.client.Do(req, &created); err != nil {
 		return err
 	}
 	a.approvalIssueNumber = created.Number
@@ -137,9 +137,7 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 	bodyChunks := splitLongString(a.issueBody)
 	a.issueBodyCommentIDs = make(map[int64]struct{}, len(bodyChunks))
 	for _, chunk := range bodyChunks {
-		comment, _, err := a.client.Issues.CreateComment(ctx, a.targetRepoOwner, a.targetRepoName, created.Number, &github.IssueComment{
-			Body: &chunk,
-		})
+		comment, _, err := a.client.Issues.CreateComment(ctx, a.targetRepoOwner, a.targetRepoName, created.Number, github.IssueCommentRequest{Body: chunk})
 		if err != nil {
 			return fmt.Errorf("failed to add comment chunk to issue: %w", err)
 		}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-github/v43/github"
+	"github.com/google/go-github/v93/github"
 )
 
 func TestApprovalFromCommentsAllowCommentReasons(t *testing.T) {
 	comment := func(user, body string) *github.IssueComment {
-		return &github.IssueComment{User: &github.User{Login: github.String(user)}, Body: github.String(body)}
+		return &github.IssueComment{User: &github.User{Login: new(user)}, Body: new(body)}
 	}
 	testCases := []struct {
 		name     string
@@ -74,12 +73,12 @@ func TestCommentLoopAllowCommentReasons(t *testing.T) {
 					case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/issues/1/comments":
 						polls++
 						comments := []*github.IssueComment{{
-							User: &github.User{Login: github.String("login1")},
-							Body: github.String(decision + ".\nThe deployment checks explain this decision."),
+							User: &github.User{Login: new("login1")},
+							Body: new(decision + ".\nThe deployment checks explain this decision."),
 						}}
 						if polls > 1 {
 							comments = append(comments, &github.IssueComment{
-								User: &github.User{Login: github.String("login1")}, Body: github.String(decision),
+								User: &github.User{Login: new("login1")}, Body: new(decision),
 							})
 						}
 						response = comments
@@ -95,7 +94,7 @@ func TestCommentLoopAllowCommentReasons(t *testing.T) {
 						closingComments++
 						response = &github.IssueComment{}
 					case r.Method == http.MethodPatch && r.URL.Path == "/repos/owner/repo/issues/1":
-						var issue github.IssueRequest
+						var issue github.UpdateIssueRequest
 						if err := json.NewDecoder(r.Body).Decode(&issue); err != nil || issue.GetState() != "closed" {
 							t.Errorf("got close request %v, error %v", issue, err)
 						}
@@ -111,12 +110,10 @@ func TestCommentLoopAllowCommentReasons(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				client := github.NewClient(server.Client())
-				baseURL, err := url.Parse(server.URL + "/")
+				client, err := github.NewClient(github.WithHTTPClient(server.Client()), github.WithURLs(new(server.URL), nil))
 				if err != nil {
 					t.Fatal(err)
 				}
-				client.BaseURL = baseURL
 				apprv := &approvalEnvironment{
 					client: client, targetRepoOwner: "owner", targetRepoName: "repo", approvalIssueNumber: 1,
 					issueApprovers: []string{"login1"}, minimumApprovals: 1,
@@ -212,7 +209,7 @@ func TestApprovalFromComments(t *testing.T) {
 			comments: []*github.IssueComment{
 				{
 					User: &github.User{Login: &login1},
-					Body: github.String("Approved.\nA later denied keyword is explanatory text only."),
+					Body: new("Approved.\nA later denied keyword is explanatory text only."),
 				},
 			},
 			approvers:      []string{login1},
@@ -224,7 +221,7 @@ func TestApprovalFromComments(t *testing.T) {
 			comments: []*github.IssueComment{
 				{
 					User: &github.User{Login: &login1},
-					Body: github.String("Denied!\r\nA later approved keyword is explanatory text only."),
+					Body: new("Denied!\r\nA later approved keyword is explanatory text only."),
 				},
 			},
 			approvers:      []string{login1},
@@ -236,7 +233,7 @@ func TestApprovalFromComments(t *testing.T) {
 			comments: []*github.IssueComment{
 				{
 					User: &github.User{Login: &login1},
-					Body: github.String("Approved.\nThe deployment checks passed."),
+					Body: new("Approved.\nThe deployment checks passed."),
 				},
 			},
 			approvers:      []string{login1},
@@ -247,7 +244,7 @@ func TestApprovalFromComments(t *testing.T) {
 			comments: []*github.IssueComment{
 				{
 					User: &github.User{Login: &login1},
-					Body: github.String("Context first.\nApproved."),
+					Body: new("Context first.\nApproved."),
 				},
 			},
 			approvers:      []string{login1},
@@ -705,7 +702,7 @@ func TestApprovalIssueBodyComments(t *testing.T) {
 	const generatedID, firstApproverID, secondApproverID = 101, 102, 103
 	comment := func(id int64, login, body string) *github.IssueComment {
 		return &github.IssueComment{
-			ID: github.Int64(id), User: &github.User{Login: github.String(login)}, Body: github.String(body),
+			ID: new(id), User: &github.User{Login: new(login)}, Body: new(body),
 		}
 	}
 
@@ -714,7 +711,7 @@ func TestApprovalIssueBodyComments(t *testing.T) {
 		var response any
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == path:
-			response = &github.Issue{Number: github.Int(1)}
+			response = &github.Issue{Number: new(1)}
 		case r.Method == http.MethodPost && r.URL.Path == path+"/1/comments":
 			var created github.IssueComment
 			if err := json.NewDecoder(r.Body).Decode(&created); err != nil || created.GetBody() != body {
@@ -741,9 +738,7 @@ func TestApprovalIssueBodyComments(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := github.NewClient(server.Client())
-	var err error
-	client.BaseURL, err = url.Parse(server.URL + "/")
+	client, err := github.NewClient(github.WithHTTPClient(server.Client()), github.WithURLs(new(server.URL), nil))
 	if err != nil {
 		t.Fatal(err)
 	}

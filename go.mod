@@ -1,13 +1,7 @@
 module github.com/trstringer/manual-approval
 
-go 1.25.0
+go 1.27.0
 
-require (
-	github.com/google/go-github/v43 v43.0.0
-	golang.org/x/oauth2 v0.33.0
-)
+require github.com/google/go-github/v93 v93.0.0
 
-require (
-	github.com/google/go-querystring v1.1.0 // indirect
-	golang.org/x/crypto v0.53.0 // indirect
-)
+require github.com/google/go-querystring v1.2.0 // indirect
