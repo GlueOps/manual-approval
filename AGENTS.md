@@ -12,8 +12,9 @@ GlueOps/manual-approval is a GitHub Action that pauses a workflow until listed a
 | `*_test.go` | Unit tests against an `httptest` fake. Never call the real GitHub API from tests. |
 | `vendor/`, `go.mod`, `go.sum` | Committed dependencies. `vendor/` is what ships. |
 | `tools/Dockerfile` | Pinned dev/CI images (Go toolchain, golangci-lint) used by the Makefile. Not shipped. |
-| `.github/workflows/` | CI, CodeQL, dependency review, Scorecard. |
+| `.github/workflows/` | CI, CodeQL, dependency review, Scorecard, release-please. |
 | `renovate.json` | Repo rules for the org's Renovate bot (dependency update PRs). |
+| `release-please-config.json`, `.release-please-manifest.json`, `CHANGELOG.md` | Release automation state, owned by release-please. |
 
 ## Build and test
 
@@ -36,6 +37,7 @@ CI runs the same targets, plus a smoke job that runs the image and the action (`
 - **Pin everything.** Base images by digest (`name:tag@sha256:…`, multi-arch index digest); GitHub Actions by full commit SHA with a `# vX.Y.Z` comment; dependencies vendored. After changing `go.mod`, run `make tidy` and commit `vendor/`. Keep the Go version in `Dockerfile` and `tools/Dockerfile` the same (CI checks).
 - **Never use `pull_request_target` or `workflow_run`.** CI builds and runs PR code; it must never get a write token or secrets.
 - **Commits and PRs.** Squash merge; the PR title is the commit, so it must be a Conventional Commit (`feat:`, `fix:`, `build:`, `ci:`, `docs:`, `refactor:`, `test:`, `chore:`, `deps:`). Never write the literal CI skip marker (`[skip ci]` and its variants) in a commit message or PR body: GitHub then skips every workflow for that commit.
+- **Releases.** release-please keeps an open release PR that collects merged changes; merging it tags `vX.Y.Z` and publishes the GitHub release. Every commit type shows in the changelog, so any merged PR is released; `feat` bumps the minor, everything else the patch, and `!` or a `BREAKING CHANGE:` footer the major. For breaking changes, put the final commit text in a `BEGIN_COMMIT_OVERRIDE` … `END_COMMIT_OVERRIDE` block in the PR body. Don't hand-edit `CHANGELOG.md` or `.release-please-manifest.json`.
 - **Renovate PRs** come with the skip marker in their commit (org config), so CI doesn't run on them by itself. Before approving one, push an empty commit (`git commit --allow-empty -m "ci: run checks"`) and wait for CI, especially when it changes `vendor/` or a Dockerfile. Keep Renovate's PR title.
 - **Who merges.** AI agents open PRs; a human merges. Agents never merge, push to `main`, or rewrite pushed history.
 - **Consumers pin release SHAs.** There is no moving `v1`/`v2` tag. Users pin the commit SHA a `vX.Y.Z` release tag points to (a SHA from a fork also resolves under this repo's name).
@@ -52,7 +54,7 @@ Settled; reviewers shouldn't re-raise these.
 - **Build from source** costs about 25–40s per job. ARC in Kubernetes mode can't build Dockerfile actions and is unsupported.
 - **Builder image from `mirror.gcr.io`** (same digest as Docker Hub) because consumers can't `docker login` before the runner builds the action. Runtime egress: `mirror.gcr.io` and `gcr.io` only. Google gives no SLA for the mirror.
 - **Container runs as root** (distroless static root variant). GitHub requires the default user for Docker actions.
-- **Release-please** (GlueOps template, plain `vX.Y.Z` tags); the first fork release is v2.0.0.
+- **Release-please** (GlueOps template: `public-release-please` App token scoped to this repo, plain `vX.Y.Z` tags, every commit type in the changelog). The manifest starts at upstream's last release, 1.13.1, with `bootstrap-sha` at the import commit so upstream's history isn't re-listed; `release-as: 2.0.0` makes the first fork release v2.0.0; remove it in the first PR after v2.0.0 ships, or every later release PR proposes 2.0.0 again.
 - **Outcomes** (from v2): `approved` exits 0; `denied` exits 1, or 0 with `fail-on-denial: false`; `timed-out`, `cancelled` and `error` always exit 1. `0` for `minimum-approvals` means all approvers.
 - **CodeQL uses host Go** via `actions/setup-go`, an accepted exception to "everything in Docker", because CodeQL traces a host `go build -mod=vendor` (manual build mode; autobuild would run `make`).
 - **harden-runner removed.** CI holds no secrets; audit mode blocks nothing and block mode is a fragile allowlist.
