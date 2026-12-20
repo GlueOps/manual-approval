@@ -74,4 +74,4 @@ outputs:
     description: The comment that met the approval threshold, or empty if unavailable or over 64 KiB
 runs:
   using: docker
-  image: docker://ghcr.io/trstringer/manual-approval:1.13.0
+  image: docker://ghcr.io/trstringer/manual-approval:1.13.1@sha256:fb543c931ff1281c9ab73dd2fc008f1a6b916a2d4ca4c14ab3878097bb2f1ef1
