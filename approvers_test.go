@@ -131,6 +131,20 @@ func TestLoadEnvironmentRejectsUnreachableMinimum(t *testing.T) {
 	}
 }
 
+// Outside action.yaml's default, an unset exclude flag used to be a parse error.
+func TestUnsetExcludeInitiatorMeansFalse(t *testing.T) {
+	keepWords(t)
+	setFakeEnv(t, map[string]string{"GITHUB_ACTOR": "login1"})
+	setOrUnset(t, envVarExcludeWorkflowInitiatorAsApprover, "")
+	apprv, _, err := loadEnvironment(waitCtx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(apprv.issueApprovers, []string{"login1"}) {
+		t.Fatalf("got approvers %v, want the initiator kept", apprv.issueApprovers)
+	}
+}
+
 func TestLoadEnvironmentAcceptsValidInputs(t *testing.T) {
 	keepWords(t)
 	setFakeEnv(t, map[string]string{envVarApprovers: " login1 , login2,", envVarMinimumApprovals: " 2 ", envVarFailOnDenial: "true"})
