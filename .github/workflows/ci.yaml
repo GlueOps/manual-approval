@@ -5,38 +5,83 @@ on:
   push:
     branches:
       - main
-    paths-ignore:
-      - '**/*.md'
   pull_request:
     branches:
       - main
-    paths-ignore:
-      - '**/*.md'
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  ci:
-    name: CI
+  check:
+    name: Tidy, test, lint
     runs-on: ubuntu-latest
     steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
-        with:
-          egress-policy: audit
-
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
 
-      - name: Refresh module hashsums
-        run: make tidy
-      - name: Build
-        run: make build
-        env:
-          VERSION: latest
+      - name: Action builds from the local Dockerfile
+        run: |
+          if grep -n 'docker://' action.yaml; then
+            echo "::error file=action.yaml::action.yaml must use 'image: Dockerfile', not a docker:// image"
+            exit 1
+          fi
+
+      - name: go.mod, go.sum and vendor/ are tidy
+        run: make tidy-check
 
       - name: Test
         run: make test
+
       - name: Lint
         run: make lint
+
+  smoke:
+    name: Smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: make build
+
+      - name: Image rejects missing approvers
+        run: |
+          set +e
+          out=$(docker run --rm \
+            -e GITHUB_REPOSITORY=example/repo -e GITHUB_RUN_ID=1 -e GITHUB_REPOSITORY_OWNER=example \
+            -e INPUT_SECRET=dummy manual-approval:dev 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          if [ "$code" -ne 1 ]; then echo "::error::expected exit 1, got $code"; exit 1; fi
+          if ! grep -qF 'missing env vars: [INPUT_APPROVERS]' <<<"$out"; then
+            echo "::error::unexpected error text"; exit 1
+          fi
+
+      # Runs through action.yaml, so the runner builds image: Dockerfile itself.
+      - name: Run the action with no approvers
+        id: gate
+        continue-on-error: true
+        uses: ./
+        with:
+          secret: dummy
+          approvers: ''
+
+      - name: Action failed before creating an issue
+        env:
+          OUTCOME: ${{ steps.gate.outcome }}
+          STATUS: ${{ steps.gate.outputs.approval-status }}
+          ISSUE: ${{ steps.gate.outputs.issue-number }}
+        run: |
+          if [ "$OUTCOME" != failure ]; then echo "::error::expected failure, got $OUTCOME"; exit 1; fi
+          if [ -n "$STATUS$ISSUE" ]; then echo "::error::expected no outputs, got status=$STATUS issue=$ISSUE"; exit 1; fi

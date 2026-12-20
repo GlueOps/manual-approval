@@ -1,13 +1,11 @@
-# not pinning the exact image digest to support multiple architecture builds without multiple Dockerfiles
+# mirror.gcr.io (same digest as Docker Hub): consumers can't docker login before the runner builds this.
+FROM mirror.gcr.io/library/golang:1.25.14-alpine3.24@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS builder
+WORKDIR /src
+ENV CGO_ENABLED=0 GOFLAGS=-mod=vendor GOPROXY=off GOTOOLCHAIN=local
+COPY . .
+RUN go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/app .
 
-FROM golang:1.25 AS builder
-COPY . /var/app
-WORKDIR /var/app
-RUN go mod tidy
-RUN CGO_ENABLED=0 go build -o app .
-
-FROM alpine:3.23
-LABEL org.opencontainers.image.source=https://github.com/trstringer/manual-approval
-RUN apk update && apk add ca-certificates
-COPY --from=builder /var/app/app /var/app/app
-CMD ["/var/app/app"]
+# Root variant: GitHub requires the default user for Docker actions.
+FROM gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
+COPY --from=builder /out/app /app
+ENTRYPOINT ["/app"]
