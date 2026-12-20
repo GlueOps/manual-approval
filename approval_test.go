@@ -48,8 +48,8 @@ func TestApprovalFromCommentsAllowCommentReasons(t *testing.T) {
 					if allowReasons {
 						expected = testCase.enabled
 					}
-					actual, _, err := approvalFromComments(testCase.comments, []string{"login1", "login2"}, testCase.minimum, allowReasons, nil)
-					if err != nil || actual != expected {
+					got, err := approvalFromComments(testCase.comments, []string{"login1", "login2"}, testCase.minimum, allowReasons, nil)
+					if actual := got.status; err != nil || actual != expected {
 						t.Fatalf("got status %s, error %v; want %s", actual, err, expected)
 					}
 				})
@@ -128,8 +128,12 @@ func TestCommentLoopAllowCommentReasons(t *testing.T) {
 				} else if allowReasons {
 					wantComment = "Approved.\nThe deployment checks explain this decision."
 				}
-				if d.outcome != wantOutcome || d.approvingComment != wantComment {
-					t.Fatalf("got %s and comment %q, want %s and %q", d.outcome, d.approvingComment, wantOutcome, wantComment)
+				gotComment := ""
+				if d.outcome == outcomeApproved {
+					gotComment = d.tally.approvals[len(d.tally.approvals)-1].comment.GetBody()
+				}
+				if d.outcome != wantOutcome || gotComment != wantComment {
+					t.Fatalf("got %s and comment %q, want %s and %q", d.outcome, gotComment, wantOutcome, wantComment)
 				}
 				t.Setenv("GITHUB_OUTPUT", "")
 				wantExit := 0
@@ -370,7 +374,8 @@ func TestApprovalFromComments(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			actual, _, err := approvalFromComments(testCase.comments, testCase.approvers, testCase.minimumApprovals, testCase.allowReasons, nil)
+			got, err := approvalFromComments(testCase.comments, testCase.approvers, testCase.minimumApprovals, testCase.allowReasons, nil)
+			actual := got.status
 			if err != nil {
 				t.Fatalf("error getting approval from comments: %v", err)
 			}
@@ -752,13 +757,13 @@ func TestApprovalIssueBodyComments(t *testing.T) {
 	}
 
 	approvers := []string{"login1", "login2"}
-	status, approvingComment, err := approvalFromComments(comments[:2], approvers, 2, true, apprv.issueBodyCommentIDs)
-	if err != nil || status != approvalStatusPending || approvingComment != "" {
-		t.Fatalf("got status %s, comment %q, error %v; want Pending with one actual approval", status, approvingComment, err)
+	got, err := approvalFromComments(comments[:2], approvers, 2, true, apprv.issueBodyCommentIDs)
+	if err != nil || got.status != approvalStatusPending || len(got.approvals) != 1 {
+		t.Fatalf("got %+v, error %v; want Pending with one actual approval", got, err)
 	}
-	status, approvingComment, err = approvalFromComments(comments, approvers, 2, true, apprv.issueBodyCommentIDs)
-	if err != nil || status != approvalStatusApproved || approvingComment != body {
-		t.Fatalf("got status %s, comment %q, error %v; want Approved with %q", status, approvingComment, err, body)
+	got, err = approvalFromComments(comments, approvers, 2, true, apprv.issueBodyCommentIDs)
+	if err != nil || got.status != approvalStatusApproved || got.approvals[len(got.approvals)-1].comment.GetBody() != body {
+		t.Fatalf("got %+v, error %v; want Approved with %q", got, err, body)
 	}
 }
 

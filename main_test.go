@@ -561,3 +561,76 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 	}
 	return u
 }
+
+func approvalComment(id int64, login, body string, created, updated time.Time) *github.IssueComment {
+	return &github.IssueComment{
+		ID: new(id), User: &github.User{Login: new(login)}, Body: new(body),
+		HTMLURL:   new(fmt.Sprintf("https://github.example.com/owner/repo/issues/1#issuecomment-%d", id)),
+		CreatedAt: &github.Timestamp{Time: created}, UpdatedAt: &github.Timestamp{Time: updated},
+	}
+}
+
+func TestApprovedByListsEachApproverOnce(t *testing.T) {
+	_, apprv := newFakeEnv(t, nil)
+	apprv.issueApprovers = []string{"Login1", "login2", "login3"}
+	apprv.minimumApprovals = 2
+	created := time.Date(2026, 12, 20, 15, 4, 5, 0, time.UTC)
+	comments := []*github.IssueComment{
+		approvalComment(1, "login1", "approve", created, created),
+		approvalComment(2, "LOGIN1", "approve", created, created),
+		approvalComment(3, "login2", "lgtm", created, created.Add(time.Minute)),
+	}
+	got, err := approvalFromComments(comments, apprv.issueApprovers, apprv.minimumApprovals, false, nil)
+	if err != nil || got.status != approvalStatusApproved {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	out := captureStdout(t, func() { apprv.finish(waitCtx(t), decision{outcome: outcomeApproved, tally: got}) })
+	if o := readOutput(t); !strings.Contains(o, "approved-by=Login1,login2") || !strings.Contains(o, "approval-comment=lgtm") {
+		t.Fatalf("output %q lacks approved-by=Login1,login2 or the approving comment", o)
+	}
+	for _, want := range []string{
+		"Approval 1 of 2: Login1 at 2026-12-20T15:04:05Z (https://github.example.com/owner/repo/issues/1#issuecomment-1)",
+		"Approval 2 of 2: login2 at 2026-12-20T15:04:05Z (https://github.example.com/owner/repo/issues/1#issuecomment-3), edited 2026-12-20T15:05:05Z",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestApprovedByEmptyUnlessApproved(t *testing.T) {
+	for _, o := range []outcome{outcomeDenied, outcomeCancelled, outcomeError} {
+		t.Run(string(o), func(t *testing.T) {
+			_, apprv := newFakeEnv(t, nil)
+			partial := tally{approvals: []approval{{approver: "login1", comment: approvalComment(1, "login1", "approve", time.Now(), time.Now())}}}
+			apprv.finish(waitCtx(t), decision{outcome: o, tally: partial})
+			if out := readOutput(t); !strings.Contains(out, "approved-by=\n") && !strings.HasSuffix(out, "approved-by=") {
+				t.Fatalf("output %q: want an empty approved-by", out)
+			}
+		})
+	}
+}
+
+func TestDenialIsLogged(t *testing.T) {
+	_, apprv := newFakeEnv(t, nil)
+	created := time.Date(2026, 12, 20, 15, 4, 5, 0, time.UTC)
+	got, err := approvalFromComments([]*github.IssueComment{approvalComment(7, "login1", "deny", created, created)}, apprv.issueApprovers, 0, false, nil)
+	if err != nil || got.status != approvalStatusDenied {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	out := captureStdout(t, func() { apprv.finish(waitCtx(t), decision{outcome: outcomeDenied, tally: got}) })
+	if want := "Denied by login1 at 2026-12-20T15:04:05Z (https://github.example.com/owner/repo/issues/1#issuecomment-7)"; !strings.Contains(out, want) {
+		t.Fatalf("log lacks %q:\n%s", want, out)
+	}
+}
+
+func TestHeartbeatShowsApprovalsSoFar(t *testing.T) {
+	_, apprv := newFakeEnv(t, nil)
+	apprv.issueApprovers = []string{"login1", "login2"}
+	apprv.approvalIssue = &github.Issue{HTMLURL: new("https://github.example.com/owner/repo/issues/1")}
+	apprv.lastTally = tally{approvals: []approval{{approver: "login1"}}}
+	out := captureStdout(t, apprv.heartbeat)
+	if want := "Still waiting for approval: 1 of 2 approvals (login1): https://github.example.com/owner/repo/issues/1"; !strings.Contains(out, want) {
+		t.Fatalf("got %q, want %q", out, want)
+	}
+}

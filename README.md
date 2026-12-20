@@ -90,6 +90,7 @@ The file method works unless the file itself is so big that after breaking it in
 ### Outputs
 
 * `approval-status` is how the approval ended: `approved`, `denied`, `cancelled` (the workflow was cancelled) or `error` (the GitHub API failed on 6 polls in a row). `cancelled` and `error` always fail the step, even with `fail-on-denial: false`, so gate later steps on `== 'approved'`, not `!= 'denied'`.
+* `approved-by` is a comma-separated list of the approvers whose approvals counted, in the order they approved; empty unless `approval-status` is `approved`. The run log lists each counted approval (or the denial) with its comment link and GitHub time.
 * `approval-comment` is the full comment that met the required number of approvals, including any explanation. The action logs this comment. The output is empty when there is no approval or the comment exceeds 64 KiB (UTF-8). When using the comment in a script, pass it through an environment variable.
 
 ### Creating Issues in a different repository
