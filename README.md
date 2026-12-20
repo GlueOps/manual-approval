@@ -139,7 +139,7 @@ Set `timeout-minutes` to stop waiting after that many minutes. Unset means no ti
 | Issue in another repo | GitHub App token or fine-grained PAT | Issues: read and write on the target repo |
 | Team approvers | GitHub App token | Issues: read and write, plus organization Members: read |
 
-Teams are looked up in the organization that owns the workflow's repository. If the lookup fails (no Members: read, a team in another org, or an API error), the entry is treated as a plain username: whoever owns a GitHub account with that login can approve, and on a public repository that can be anyone. Give team gates a token with Members: read.
+Teams are looked up in the organization that owns the workflow's repository. An entry that isn't a team the token can read must be a collaborator on the repository the issue is opened in, or the action fails before opening the issue; so a team the token can't read (no Members: read, or a team in another org) is an error, not a username someone else could own. App bots (`name[bot]`) skip that check.
 
 Tokens expire: an App installation token after 1 hour, `GITHUB_TOKEN` after 24 hours. A longer wait ends with `error` (the polls start failing), not `timed-out`, and the issue stays open because the token can no longer close it.
 
@@ -174,6 +174,7 @@ Differences from `trstringer/manual-approval@v1`:
 | Custom words | Regular expressions; a trailing comma let a bare `.` approve | Literal; empty entries ignored; conflicts rejected |
 | Invalid approvers or minimum | Some waited forever | Rejected before the issue is opened |
 | Same person listed twice in different case | Could count twice | Counts once |
+| Team the token can't read | Treated as a username, which anyone owning that login could approve as | Rejected unless it's a collaborator |
 | `approved-by` output | none | Added |
 
 ## Limitations

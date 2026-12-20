@@ -68,4 +68,4 @@ Settled; reviewers shouldn't re-raise these.
   - The release-please App private key is an org secret visible to all GlueOps repos, so any org writer could read it from a branch workflow.
   - Base-image CVE fixes reach consumers only through a new release.
   - A hard kill (SIGKILL, lost runner) can leave an approval issue open.
-- **Deferred:** comment-edit forgery (repo writers can edit an approver's comment); team lookups that fail fall back to a username; team pagination beyond 30 members; assignee fallback; permission-based and CODEOWNERS-based approvers; `GITHUB_TRIGGERING_ACTOR` for initiator exclusion.
+- **Deferred:** comment-edit forgery (repo writers can edit an approver's comment); team pagination beyond 30 members; assignee fallback; permission-based and CODEOWNERS-based approvers; `GITHUB_TRIGGERING_ACTOR` for initiator exclusion.

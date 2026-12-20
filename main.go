@@ -489,10 +489,12 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 	}
 
 	initiator := os.Getenv(envVarWorkflowInitiator)
-	approvers, excluded := retrieveApprovers(ctx, client, repoOwner, entries, initiator, excludeInitiator)
-	// Team lookups swallow errors, so after a cancel every entry looks like a username.
+	approvers, excluded, err := retrieveApprovers(ctx, client, repoOwner, targetRepoOwner, targetRepoName, entries, initiator, excludeInitiator)
 	if ctx.Err() != nil {
 		return nil, 0, ctx.Err()
+	}
+	if err != nil {
+		return nil, 0, err
 	}
 	note := ""
 	if excluded {
