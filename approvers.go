@@ -83,12 +83,14 @@ func expandGroupFromUser(ctx context.Context, client *github.Client, org, userOr
 	return userNames
 }
 
+// GitHub logins are case-insensitive; keep the first spelling of each.
 func deduplicateUsers(users []string) []string {
-	uniqValuesByKey := make(map[string]bool)
+	seen := make(map[string]bool)
 	uniqUsers := []string{}
 	for _, user := range users {
-		if _, ok := uniqValuesByKey[user]; !ok {
-			uniqValuesByKey[user] = true
+		key := strings.ToLower(user)
+		if !seen[key] {
+			seen[key] = true
 			uniqUsers = append(uniqUsers, user)
 		}
 	}
