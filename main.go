@@ -34,8 +34,9 @@ var cancelledCallTimeout = 2 * time.Second
 type decision struct {
 	outcome outcome
 	tally   tally
-	// countAsOf is set when the final check failed, so the tally may be stale.
-	countAsOf time.Time
+	// countStale means the final check failed; countAsOf is the last good poll, if any.
+	countStale bool
+	countAsOf  time.Time
 	// issueClosed means someone closed the issue (close-issue-means-denial), so it isn't closed again.
 	issueClosed bool
 }
@@ -155,7 +156,7 @@ func (a *approvalEnvironment) finalPoll(ctx context.Context) decision {
 	}
 	d = decision{outcome: outcomeTimedOut, tally: a.lastTally}
 	if err != nil {
-		d.countAsOf = a.lastPollAt
+		d.countStale, d.countAsOf = true, a.lastPollAt
 	}
 	return d
 }
@@ -274,7 +275,10 @@ func (a *approvalEnvironment) closingComment(d decision) string {
 		return "Workflow cancelled, closing issue."
 	case outcomeTimedOut:
 		count := fmt.Sprintf("%d of %d approvals", len(d.tally.approvals), a.requiredApprovals())
-		if !d.countAsOf.IsZero() {
+		switch {
+		case d.countStale && d.countAsOf.IsZero():
+			count = "approvals couldn't be checked before the deadline"
+		case d.countStale:
 			count += " as of the last successful check at " + formatTime(d.countAsOf)
 		}
 		return fmt.Sprintf("No decision before the deadline (%s); %s. Closing issue and failing workflow; re-run the job to ask again.", formatTime(a.deadline), count)

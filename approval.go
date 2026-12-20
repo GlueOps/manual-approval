@@ -114,7 +114,7 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 
 	if a.timeout > 0 {
 		a.deadline = time.Now().Add(a.timeout)
-		issueBody += fmt.Sprintf("\n\n> [!WARNING]\n> Expires %s (%d minutes after this request). After that, approvals don't count and the workflow fails.", formatTime(a.deadline), int(a.timeout/time.Minute))
+		issueBody += fmt.Sprintf("\n\n> [!WARNING]\n> Expires %s (%s after this request). After that, approvals don't count and the workflow fails.", formatTime(a.deadline), minutes(a.timeout))
 	}
 
 	var err error
@@ -494,4 +494,11 @@ func splitLongString(input string) []string {
 		result = append(result, currentChunk.String())
 	}
 	return result
+}
+
+func minutes(d time.Duration) string {
+	if n := int(d / time.Minute); n != 1 {
+		return fmt.Sprintf("%d minutes", n)
+	}
+	return "1 minute"
 }

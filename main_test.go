@@ -843,7 +843,7 @@ func TestTimedOutAfterFailedFinalCheckSaysCountIsStale(t *testing.T) {
 	apprv.deadline = deadline
 	ctx := waitCtx(t)
 	d := apprv.waitForDecision(ctx, time.Hour)
-	if d.outcome != outcomeTimedOut || d.countAsOf.IsZero() {
+	if d.outcome != outcomeTimedOut || !d.countStale || d.countAsOf.IsZero() {
 		t.Fatalf("got %+v, want timed-out with a stale count", d)
 	}
 	out := captureStdout(t, func() { apprv.finish(ctx, d) })
@@ -852,5 +852,17 @@ func TestTimedOutAfterFailedFinalCheckSaysCountIsStale(t *testing.T) {
 	}
 	if !strings.Contains(out, "Approval 1 of 2: login1") {
 		t.Fatalf("log doesn't name the approver before the timeout:\n%s", out)
+	}
+}
+
+func TestTimedOutWithNoSuccessfulCheckSaysSo(t *testing.T) {
+	_, apprv := newFakeEnv(t, nil)
+	d := decision{outcome: outcomeTimedOut, countStale: true}
+	apprv.deadline = time.Now()
+	if got := apprv.closingComment(d); !strings.Contains(got, "approvals couldn't be checked before the deadline") {
+		t.Fatalf("got %q", got)
+	}
+	if got := minutes(time.Minute); got != "1 minute" {
+		t.Fatalf("minutes(1m) = %q", got)
 	}
 }
