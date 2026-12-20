@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -78,8 +79,8 @@ func TestCheckApproverEntries(t *testing.T) {
 func TestRetrieveApproversExcludesInitiatorFromTeams(t *testing.T) {
 	f, apprv := newFakeEnv(t, nil)
 	f.teams = map[string][]string{"devs": {"Alice", "bob"}}
-	got, excluded := retrieveApprovers(waitCtx(t), apprv.client, "owner", []string{"devs", "carol", "alice"}, "alice", true)
-	if !slices.Equal(got, []string{"bob", "carol"}) || !excluded {
+	got, excluded, err := retrieveApprovers(waitCtx(t), apprv.client, "owner", "owner", "repo", []string{"devs", "carol", "alice"}, "alice", true)
+	if err != nil || !slices.Equal(got, []string{"bob", "carol"}) || !excluded {
 		t.Fatalf("got %v excluded=%t, want [bob carol] excluded=true", got, excluded)
 	}
 }
@@ -154,5 +155,55 @@ func TestLoadEnvironmentAcceptsValidInputs(t *testing.T) {
 	}
 	if !slices.Equal(apprv.issueApprovers, []string{"login1", "login2"}) || apprv.minimumApprovals != 2 || interval != defaultPollingInterval {
 		t.Fatalf("got approvers %v, minimum %d, interval %s", apprv.issueApprovers, apprv.minimumApprovals, interval)
+	}
+}
+
+func TestNonTeamApproverMustBeAssignable(t *testing.T) {
+	f, apprv := newFakeEnv(t, nil)
+	f.teams = map[string][]string{"devs": {"outsider"}}
+	f.assignable = []string{"Alice"}
+	got, _, err := retrieveApprovers(waitCtx(t), apprv.client, "owner", "owner", "repo", []string{"devs", "alice", "release-team", "my-app[bot]"}, "", false)
+	if err == nil || !strings.Contains(err.Error(), `approver "release-team" isn't a team in owner that the token can read, nor a user who can be assigned issues in owner/repo`) {
+		t.Fatalf("got error %v, want release-team rejected", err)
+	}
+	// Team members and bots aren't checked; alice matches Alice.
+	if !slices.Equal(got, []string{"outsider", "alice", "my-app[bot]"}) {
+		t.Fatalf("got approvers %v", got)
+	}
+}
+
+func TestAssigneeListFailureFailsClosed(t *testing.T) {
+	f, apprv := newFakeEnv(t, nil)
+	f.assignableStatus = http.StatusInternalServerError
+	if _, _, err := retrieveApprovers(waitCtx(t), apprv.client, "owner", "owner", "repo", []string{"alice"}, "", false); err == nil || !strings.Contains(err.Error(), "couldn't list who can be assigned issues in owner/repo") {
+		t.Fatalf("got %v, want the list failure", err)
+	}
+}
+
+func TestRunRejectsUnknownApproverBeforeCreatingIssue(t *testing.T) {
+	keepWords(t)
+	var f *fakeAPI
+	out := captureStdout(t, func() {
+		f = runWithFake(t, map[string]string{envVarApprovers: "release-team"}, func(f *fakeAPI) { f.assignable = []string{} })
+	})
+	if got := f.writes(); len(got) != 0 {
+		t.Fatalf("got writes %v, want no issue", got)
+	}
+	if !strings.Contains(out, `::error::approver "release-team" isn't a team in owner`) {
+		t.Fatalf("output lacks the approver error:\n%s", out)
+	}
+}
+
+// The check uses the repository the issue is opened in, not the workflow's.
+func TestAssignableCheckUsesTargetRepo(t *testing.T) {
+	f, apprv := newFakeEnv(t, nil)
+	f.assignable = []string{}
+	if _, _, err := retrieveApprovers(waitCtx(t), apprv.client, "owner", "other", "target", []string{"alice"}, "", false); err == nil || !strings.Contains(err.Error(), "other/target") {
+		t.Fatalf("got %v, want a check against other/target", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Contains(f.requests, "GET /repos/other/target/assignees") {
+		t.Fatalf("got requests %v", f.requests)
 	}
 }
