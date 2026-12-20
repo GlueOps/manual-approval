@@ -210,7 +210,7 @@ func (a *approvalEnvironment) closingComment(d decision) string {
 func logDecision(d decision) {
 	describe := func(c *github.IssueComment) string {
 		s := fmt.Sprintf("at %s (%s)", c.GetCreatedAt().UTC().Format(time.RFC3339), c.GetHTMLURL())
-		if !c.GetUpdatedAt().Equal(c.GetCreatedAt()) {
+		if c.UpdatedAt != nil && c.GetUpdatedAt().After(c.GetCreatedAt().Time) {
 			s += ", edited " + c.GetUpdatedAt().UTC().Format(time.RFC3339)
 		}
 		return s

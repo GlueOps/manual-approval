@@ -53,9 +53,8 @@ func TestSameApproverDifferentCaseCountsOnce(t *testing.T) {
 		return &github.IssueComment{User: &github.User{Login: new(user)}, Body: new("approved")}
 	}
 	got, err := approvalFromComments([]*github.IssueComment{comment("alice"), comment("ALICE")}, approvers, 2, false, nil)
-	status := got.status
-	if err != nil || status != approvalStatusPending {
-		t.Fatalf("got %s, error %v; want Pending", status, err)
+	if err != nil || got.status != approvalStatusPending {
+		t.Fatalf("got %s, error %v; want Pending", got.status, err)
 	}
 }
 

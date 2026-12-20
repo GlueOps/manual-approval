@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -604,7 +605,7 @@ func TestApprovedByEmptyUnlessApproved(t *testing.T) {
 			_, apprv := newFakeEnv(t, nil)
 			partial := tally{approvals: []approval{{approver: "login1", comment: approvalComment(1, "login1", "approve", time.Now(), time.Now())}}}
 			apprv.finish(waitCtx(t), decision{outcome: o, tally: partial})
-			if out := readOutput(t); !strings.Contains(out, "approved-by=\n") && !strings.HasSuffix(out, "approved-by=") {
+			if out := readOutput(t); !slices.Contains(strings.Split(out, "\n"), "approved-by=") {
 				t.Fatalf("output %q: want an empty approved-by", out)
 			}
 		})
@@ -625,10 +626,14 @@ func TestDenialIsLogged(t *testing.T) {
 }
 
 func TestHeartbeatShowsApprovalsSoFar(t *testing.T) {
-	_, apprv := newFakeEnv(t, nil)
+	_, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) {
+		writeComments(t, w, "approved")
+	})
 	apprv.issueApprovers = []string{"login1", "login2"}
 	apprv.approvalIssue = &github.Issue{HTMLURL: new("https://github.example.com/owner/repo/issues/1")}
-	apprv.lastTally = tally{approvals: []approval{{approver: "login1"}}}
+	if d, err := apprv.poll(waitCtx(t), 0); err != nil || d.outcome != "" {
+		t.Fatalf("got %+v, %v; want still pending", d, err)
+	}
 	out := captureStdout(t, apprv.heartbeat)
 	if want := "Still waiting for approval: 1 of 2 approvals (login1): https://github.example.com/owner/repo/issues/1"; !strings.Contains(out, want) {
 		t.Fatalf("got %q, want %q", out, want)

@@ -271,7 +271,6 @@ type approval struct {
 	comment  *github.IssueComment
 }
 
-// tally is what the comments add up to.
 type tally struct {
 	status    approvalStatus
 	approvals []approval           // in comment order; the last one met the minimum when Approved
@@ -308,7 +307,7 @@ func approvalFromComments(comments []*github.IssueComment, approvers []string, m
 		commentBody := decisionText(comment.GetBody(), allowCommentReasons)
 		isApprovalComment, err := isApproved(commentBody)
 		if err != nil {
-			return tally{status: approvalStatusPending}, err
+			return tally{}, err
 		}
 		if isApprovalComment {
 			t.approvals = append(t.approvals, approval{approver: remainingApprovers[approverIdx], comment: comment})
@@ -323,7 +322,7 @@ func approvalFromComments(comments []*github.IssueComment, approvers []string, m
 
 		isDenialComment, err := isDenied(commentBody)
 		if err != nil {
-			return tally{status: approvalStatusPending}, err
+			return tally{}, err
 		}
 		if isDenialComment {
 			t.status, t.denial = approvalStatusDenied, comment

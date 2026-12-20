@@ -49,8 +49,8 @@ func TestApprovalFromCommentsAllowCommentReasons(t *testing.T) {
 						expected = testCase.enabled
 					}
 					got, err := approvalFromComments(testCase.comments, []string{"login1", "login2"}, testCase.minimum, allowReasons, nil)
-					if actual := got.status; err != nil || actual != expected {
-						t.Fatalf("got status %s, error %v; want %s", actual, err, expected)
+					if err != nil || got.status != expected {
+						t.Fatalf("got status %s, error %v; want %s", got.status, err, expected)
 					}
 				})
 			}
