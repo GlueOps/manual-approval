@@ -19,8 +19,7 @@
   "packages": {
     ".": {
       "release-type": "go",
-      "package-name": "manual-approval",
-      "release-as": "2.0.0"
+      "package-name": "manual-approval"
     }
   }
 }
