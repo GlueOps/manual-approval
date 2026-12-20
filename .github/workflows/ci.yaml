@@ -36,9 +36,11 @@ jobs:
       - name: Upstream copyright and fork notice are intact
         run: |
           grep -qxF 'Copyright (c) 2022 Thomas Stringer' LICENSE || { echo "::error file=LICENSE::Thomas Stringer's copyright line must stay (see AGENTS.md)"; exit 1; }
+          # sha256 of upstream's MIT permission and warranty text, from "Permission is hereby granted" to the end
+          sum=$(sed -n '/^Permission is hereby granted/,$p' LICENSE | sha256sum | cut -d' ' -f1)
+          [ "$sum" = f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d ] || { echo "::error file=LICENSE::the MIT permission notice must stay unchanged (see AGENTS.md)"; exit 1; }
           grep -qF 'Forked from [trstringer/manual-approval](https://github.com/trstringer/manual-approval)' README.md || { echo "::error file=README.md::the 'Forked from' notice must stay (see AGENTS.md)"; exit 1; }
 
-      # CI must test the Go version that ships.
       - name: CI and the shipped image use the same Go version
         run: |
           shipped=$(grep -oE 'golang:[0-9.]+' Dockerfile)

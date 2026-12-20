@@ -31,14 +31,14 @@ CI runs the same targets, plus a smoke job that runs the image and the action (`
 
 ## Rules
 
-- **Credits stay.** Never remove or alter the copyright notices in `LICENSE`, the credits to Thomas Stringer and the upstream contributors, or the "Forked from" notes in `README.md`. Add GlueOps lines; don't replace theirs.
+- **Credits stay.** Never remove or alter the copyright notices or the MIT permission text in `LICENSE`, the credits to Thomas Stringer and the upstream contributors, or the "Forked from" notes in `README.md`. Add GlueOps lines; don't replace theirs. CI checks all three.
 - **No published image.** `action.yaml` must keep `image: Dockerfile`. CI fails on any `docker://` reference.
 - **Pin everything.** Base images by digest (`name:tag@sha256:…`, multi-arch index digest); GitHub Actions by full commit SHA with a `# vX.Y.Z` comment; dependencies vendored. After changing `go.mod`, run `make tidy` and commit `vendor/`. Keep the Go version in `Dockerfile` and `tools/Dockerfile` the same (CI checks).
 - **Never use `pull_request_target` or `workflow_run`.** CI builds and runs PR code; it must never get a write token or secrets.
-- **Commits and PRs.** Squash merge only. The PR title is the commit, so it must be a Conventional Commit (`feat:`, `fix:`, `build:`, `ci:`, `docs:`, `refactor:`, `test:`, `chore:`, and Renovate's `deps:`).
-- **Releases** (once release-please is added): the PR title is the changelog entry, and only `feat`, `fix` and `!` changes cut a release. Put breaking-change text in a `BEGIN_COMMIT_OVERRIDE` … `END_COMMIT_OVERRIDE` block in the PR body; release-please reads that block instead of the squash message. Don't hand-edit `CHANGELOG.md`, `version.txt` or `.release-please-manifest.json`.
+- **Commits and PRs.** Squash merge; the PR title is the commit, so it must be a Conventional Commit (`feat:`, `fix:`, `build:`, `ci:`, `docs:`, `refactor:`, `test:`, `chore:`, `deps:`). Never write the literal CI skip marker (`[skip ci]` and its variants) in a commit message or PR body: GitHub then skips every workflow for that commit.
+- **Renovate PRs** come with the skip marker in their commit (org config), so CI doesn't run on them by itself. Before approving one, push an empty commit (`git commit --allow-empty -m "ci: run checks"`) and wait for CI, especially when it changes `vendor/` or a Dockerfile. Keep Renovate's PR title.
 - **Who merges.** AI agents open PRs; a human merges. Agents never merge, push to `main`, or rewrite pushed history.
-- **Consumers pin release SHAs.** There is no moving `v1`/`v2` tag. Docs tell users to pin the commit SHA a `vX.Y.Z` release tag points to (a SHA from a fork also resolves under this repo's name).
+- **Consumers pin release SHAs.** There is no moving `v1`/`v2` tag. Users pin the commit SHA a `vX.Y.Z` release tag points to (a SHA from a fork also resolves under this repo's name).
 - **Keep the Go module path** `github.com/trstringer/manual-approval`, so upstream fixes cherry-pick cleanly.
 
 ## Tracking upstream
@@ -56,12 +56,11 @@ Settled; reviewers shouldn't re-raise these.
 - **Outcomes** (from v2): `approved` exits 0; `denied` exits 1, or 0 with `fail-on-denial: false`; `timed-out`, `cancelled` and `error` always exit 1. `0` for `minimum-approvals` means all approvers.
 - **CodeQL uses host Go** via `actions/setup-go`, an accepted exception to "everything in Docker", because CodeQL traces a host `go build -mod=vendor` (manual build mode; autobuild would run `make`).
 - **harden-runner removed.** CI holds no secrets; audit mode blocks nothing and block mode is a fragile allowlist.
-- **No code owners or required approvals** on `main` for now (single maintainer). Revisit when a second maintainer joins.
-- **Renovate, not Dependabot,** keeps dependencies current (the org-wide `public-glueops-renovatebot`, whose global config sets commit types: `deps:` for patch/digest updates, `feat(deps):` for minor/major). It updates the same image in both Dockerfiles in one PR, which keeps the CI Go-version check passing, and re-vendors Go modules; `renovate.json` adds `go mod tidy`. GitHub's Dependabot security alerts stay on as a repo setting.
-- **Renovate PRs carry `[skip ci]`** (org config), so CI, including `tidy-check`, doesn't run on them by itself. Before approving one, push an empty commit (`git commit --allow-empty -m "ci: run checks"`) and wait for CI to pass; this matters most for PRs that change `vendor/` or a Dockerfile.
-- **Retitle Renovate PRs before merging** (the PR title becomes the commit, and only `feat`/`fix` cut a release): `fix(deps):` for anything that ships (`go.mod`/`vendor/`, the root `Dockerfile`); `ci(deps):` or `build(deps):` for CI-only changes (GitHub Actions, `tools/Dockerfile`). Renovate's defaults (`deps:` for patches, `feat(deps):` for minors) would otherwise skip shipped security fixes and release CI-only bumps.
+- **No code owners** for now (single maintainer); the org ruleset requires one approving review.
+- **Renovate, not Dependabot** (the org-wide `public-glueops-renovatebot`), with the org's commit types (`deps:` for patch and digest updates, `feat(deps):` for minor and major). It updates the same image in both Dockerfiles in one PR, so the CI Go-version check passes, and re-vendors Go modules. `renovate.json` adds `go mod tidy` and import-path rewrites, enables pre-commit hook updates, and collapses go-github majors into one PR. GitHub's Dependabot security alerts stay on.
+- **Alpine suffix:** Renovate keeps the builder's `-alpineX.Y` tag suffix, so when golang stops publishing that suffix, bump it by hand (the Go-version check will flag the drift).
 - **Accepted risks:**
-  - The release-please App private key is an org secret visible to all GlueOps repos, so any org writer could read it from a branch workflow. Not raised on GlueOps/skills for now.
+  - The release-please App private key is an org secret visible to all GlueOps repos, so any org writer could read it from a branch workflow.
   - Base-image CVE fixes reach consumers only through a new release.
   - A hard kill (SIGKILL, lost runner) can leave an approval issue open.
 - **Deferred:** comment-edit forgery (repo writers can edit an approver's comment); team lookups that fail fall back to a username; team pagination beyond 30 members; assignee fallback; permission-based and CODEOWNERS-based approvers; `GITHUB_TRIGGERING_ACTOR` for initiator exclusion.
