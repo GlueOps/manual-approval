@@ -150,7 +150,7 @@ Set the `timeout-minutes` input to stop waiting after that many minutes (a whole
 
 ```yaml
 steps:
-  - uses: trstringer/manual-approval@v1
+  - uses: GlueOps/manual-approval@<release-commit-sha> # v2.0.0 or later
     with:
       secret: ${{ github.TOKEN }}
       approvers: user1,user2
@@ -161,7 +161,8 @@ steps:
 - At the deadline the action checks the issue once more, so a decision made just before it still counts. Comments posted or edited after the deadline (by GitHub's clock) don't count.
 - With no decision, `approval-status` is `timed-out`, the issue is closed with a comment, and the step fails, whatever `fail-on-denial` says.
 - A step or job `timeout-minutes` cancels the job instead, which reports `cancelled`. If you set one, make it a few minutes longer than the input. Jobs default to 360 minutes on every runner type, and GitHub-hosted jobs can't run longer than that.
-- A GitHub App installation token expires after an hour; with a longer wait, polls start failing and the action ends with `error`.
+- Tokens expire: a GitHub App installation token after an hour, `GITHUB_TOKEN` after 24 hours. With a longer wait, polls start failing and the action ends with `error`, not `timed-out`.
+- Self-hosted jobs can't run longer than 5 days (7200 minutes), so a larger value only helps if the whole workflow run allows it.
 
 ## Permissions
 

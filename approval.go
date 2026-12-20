@@ -44,8 +44,9 @@ type approvalEnvironment struct {
 	commentsETag   string
 	cachedComments []*github.IssueComment
 	// For the heartbeat.
-	lastRate  github.Rate
-	lastTally tally
+	lastRate   github.Rate
+	lastTally  tally
+	lastPollAt time.Time
 }
 
 func newApprovalEnvironment(client *github.Client, repoFullName, repoOwner string, runID int, approvers []string, minimumApprovals int, issueTitle, issueBody string, targetRepoOwner string, targetRepoName string, failOnDenial bool, closeIssueMeansDenial bool, allowCommentReasons bool, issueLabels []string) (*approvalEnvironment, error) {
@@ -113,7 +114,7 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 
 	if a.timeout > 0 {
 		a.deadline = time.Now().Add(a.timeout)
-		issueBody += fmt.Sprintf("\n\n> [!WARNING]\n> Expires %s (%s after this request). After that, approvals don't count and the workflow fails.", a.deadline.UTC().Format("2006-01-02 15:04 UTC"), a.timeout)
+		issueBody += fmt.Sprintf("\n\n> [!WARNING]\n> Expires %s (%d minutes after this request). After that, approvals don't count and the workflow fails.", formatTime(a.deadline), int(a.timeout/time.Minute))
 	}
 
 	var err error
@@ -130,9 +131,9 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 	// go-github's Repository.Owner is a *User struct, causing an unmarshal error.
 	// Our minimal struct omits Repository entirely, so the field is ignored.
 	type createIssueResponse struct {
-		Number    int       `json:"number"`
-		HTMLURL   string    `json:"html_url"`
-		CreatedAt time.Time `json:"created_at"`
+		Number    int    `json:"number"`
+		HTMLURL   string `json:"html_url"`
+		CreatedAt string `json:"created_at"`
 	}
 	req, err := a.client.NewRequest(ctx, "POST",
 		fmt.Sprintf("repos/%s/%s/issues", a.targetRepoOwner, a.targetRepoName),
@@ -157,10 +158,10 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 	}
 	if a.timeout > 0 {
 		a.cutoff = a.deadline
-		if !created.CreatedAt.IsZero() {
-			a.cutoff = created.CreatedAt.Add(a.timeout)
+		if createdAt, err := time.Parse(time.RFC3339, created.CreatedAt); err == nil {
+			a.cutoff = createdAt.Add(a.timeout)
 		}
-		fmt.Printf("Approval times out at %s\n", a.deadline.UTC().Format(time.RFC3339))
+		fmt.Printf("Approval times out at %s; comments after %s (GitHub time) don't count\n", formatTime(a.deadline), formatTime(a.cutoff))
 	} else {
 		fmt.Println("No timeout-minutes set; waiting until the job is cancelled or times out.")
 	}

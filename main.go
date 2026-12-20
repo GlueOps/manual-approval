@@ -34,6 +34,8 @@ var cancelledCallTimeout = 2 * time.Second
 type decision struct {
 	outcome outcome
 	tally   tally
+	// countAsOf is set when the final check failed, so the tally may be stale.
+	countAsOf time.Time
 	// issueClosed means someone closed the issue (close-issue-means-denial), so it isn't closed again.
 	issueClosed bool
 }
@@ -151,7 +153,16 @@ func (a *approvalEnvironment) finalPoll(ctx context.Context) decision {
 	default:
 		fmt.Println("Final check at the deadline: no decision")
 	}
-	return decision{outcome: outcomeTimedOut, tally: a.lastTally}
+	d = decision{outcome: outcomeTimedOut, tally: a.lastTally}
+	if err != nil {
+		d.countAsOf = a.lastPollAt
+	}
+	return d
+}
+
+// formatTime is how deadlines and comment times appear in logs and the issue.
+func formatTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
 // beforeCutoff drops comments created or edited after the deadline, by
@@ -162,7 +173,8 @@ func (a *approvalEnvironment) beforeCutoff(comments []*github.IssueComment) []*g
 	}
 	kept := make([]*github.IssueComment, 0, len(comments))
 	for _, c := range comments {
-		if c.GetCreatedAt().After(a.cutoff) || c.GetUpdatedAt().After(a.cutoff) {
+		// No timestamp counts as late: fail closed.
+		if c.CreatedAt == nil || c.GetCreatedAt().After(a.cutoff) || c.GetUpdatedAt().After(a.cutoff) {
 			continue
 		}
 		kept = append(kept, c)
@@ -182,7 +194,7 @@ func (a *approvalEnvironment) poll(ctx context.Context, n int) (decision, error)
 		fmt.Printf("error reading approval from comments: %v\n", err)
 		return decision{outcome: outcomeError}, nil
 	}
-	a.lastTally = t
+	a.lastTally, a.lastPollAt = t, time.Now()
 	switch t.status {
 	case approvalStatusApproved:
 		return decision{outcome: outcomeApproved, tally: t}, nil
@@ -208,7 +220,7 @@ func (a *approvalEnvironment) heartbeat() {
 		msg += " (" + strings.Join(names, ", ") + ")"
 	}
 	if !a.deadline.IsZero() {
-		msg += fmt.Sprintf("; times out %s (in %s)", a.deadline.UTC().Format(time.RFC3339), time.Until(a.deadline).Round(time.Minute))
+		msg += fmt.Sprintf("; times out %s (in %d min)", formatTime(a.deadline), max(0, int(time.Until(a.deadline)/time.Minute)))
 	}
 	msg += ": " + a.approvalIssue.GetHTMLURL()
 	if a.lastRate.Limit > 0 {
@@ -261,7 +273,11 @@ func (a *approvalEnvironment) closingComment(d decision) string {
 	case outcomeCancelled:
 		return "Workflow cancelled, closing issue."
 	case outcomeTimedOut:
-		return fmt.Sprintf("No decision before the deadline (%s); %d of %d approvals. Closing issue and failing workflow; re-run the job to ask again.", a.deadline.UTC().Format("2006-01-02 15:04 UTC"), len(d.tally.approvals), a.requiredApprovals())
+		count := fmt.Sprintf("%d of %d approvals", len(d.tally.approvals), a.requiredApprovals())
+		if !d.countAsOf.IsZero() {
+			count += " as of the last successful check at " + formatTime(d.countAsOf)
+		}
+		return fmt.Sprintf("No decision before the deadline (%s); %s. Closing issue and failing workflow; re-run the job to ask again.", formatTime(a.deadline), count)
 	default:
 		return "The approval check failed with an error. Closing issue and failing workflow; see the workflow run log for details."
 	}
@@ -269,18 +285,18 @@ func (a *approvalEnvironment) closingComment(d decision) string {
 
 // logDecision records who decided, for the audit trail in the run log.
 // Times are GitHub's.
-func logDecision(d decision) {
+func (a *approvalEnvironment) logDecision(d decision) {
 	describe := func(c *github.IssueComment) string {
-		s := fmt.Sprintf("at %s (%s)", c.GetCreatedAt().UTC().Format(time.RFC3339), c.GetHTMLURL())
+		s := fmt.Sprintf("at %s (%s)", formatTime(c.GetCreatedAt().Time), c.GetHTMLURL())
 		if c.UpdatedAt != nil && c.GetUpdatedAt().After(c.GetCreatedAt().Time) {
-			s += ", edited " + c.GetUpdatedAt().UTC().Format(time.RFC3339)
+			s += ", edited " + formatTime(c.GetUpdatedAt().Time)
 		}
 		return s
 	}
 	switch d.outcome {
-	case outcomeApproved:
-		for i, a := range d.tally.approvals {
-			fmt.Printf("Approval %d of %d: %s %s\n", i+1, len(d.tally.approvals), a.approver, describe(a.comment))
+	case outcomeApproved, outcomeTimedOut:
+		for i, ap := range d.tally.approvals {
+			fmt.Printf("Approval %d of %d: %s %s\n", i+1, a.requiredApprovals(), ap.approver, describe(ap.comment))
 		}
 	case outcomeDenied:
 		if c := d.tally.denial; c != nil {
@@ -291,7 +307,7 @@ func logDecision(d decision) {
 
 // finish writes the outputs, closes the issue and returns the exit code.
 func (a *approvalEnvironment) finish(ctx context.Context, d decision) int {
-	logDecision(d)
+	a.logDecision(d)
 	approvingComment, approvedBy := "", ""
 	if d.outcome == outcomeApproved && len(d.tally.approvals) > 0 {
 		approvingComment = d.tally.approvals[len(d.tally.approvals)-1].comment.GetBody()
