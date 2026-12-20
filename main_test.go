@@ -34,9 +34,9 @@ type fakeAPI struct {
 	issueState   string
 	teams        map[string][]string // team slug -> member logins
 	onCreate     func(body string)
-	// collaborators answers the collaborator check: nil means everyone is one.
-	collaborators      map[string]bool
-	collaboratorStatus int // if set, the check returns this status
+	// assignable lists who can be assigned issues; nil means the default test logins.
+	assignable       []string
+	assignableStatus int // if set, the assignees list returns this status
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -85,16 +85,20 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.onCreate(req.GetBody())
 		}
 		_, _ = fmt.Fprint(w, `{"number":1,"html_url":"https://github.example.com/owner/repo/issues/1","created_at":"2026-12-20T15:00:00Z"}`)
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/collaborators/"):
-		user := strings.TrimPrefix(r.URL.Path, "/repos/owner/repo/collaborators/")
-		switch {
-		case f.collaboratorStatus != 0:
-			w.WriteHeader(f.collaboratorStatus)
-		case f.collaborators == nil || f.collaborators[user]:
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/assignees"):
+		if f.assignableStatus != 0 {
+			w.WriteHeader(f.assignableStatus)
+			break
 		}
+		logins := f.assignable
+		if logins == nil {
+			logins = []string{"login1", "login2", "login3", "alice", "bob", "carol"}
+		}
+		users := make([]*github.User, 0, len(logins))
+		for _, l := range logins {
+			users = append(users, &github.User{Login: new(l)})
+		}
+		_ = json.NewEncoder(w).Encode(users)
 	case strings.HasPrefix(r.URL.Path, "/orgs/owner/teams/"):
 		slug := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/orgs/owner/teams/"), "/members")
 		members, ok := f.teams[slug]
