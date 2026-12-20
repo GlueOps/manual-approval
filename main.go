@@ -217,24 +217,27 @@ func (a *approvalEnvironment) finish(ctx context.Context, d decision) int {
 // closeIssue runs even after a cancel signal, and closes before commenting
 // because an open issue can still be approved.
 func (a *approvalEnvironment) closeIssue(ctx context.Context, comment string, alreadyClosed bool) {
-	callTimeout := requestTimeout
-	if ctx.Err() != nil {
-		callTimeout = cancelledCallTimeout
-	}
 	base := context.WithValue(context.WithoutCancel(ctx), github.BypassRateLimitCheck, true)
+	short := cancelledCallTimeout
+	// Each call gets requestTimeout, cut to cancelledCallTimeout once a cancel signal arrives.
+	callCtx := func() (context.Context, context.CancelFunc) {
+		c, cancel := context.WithTimeout(base, requestTimeout)
+		stop := context.AfterFunc(ctx, func() { time.AfterFunc(short, cancel) })
+		return c, func() { stop(); cancel() }
+	}
 
 	if !alreadyClosed {
-		callCtx, cancel := context.WithTimeout(base, callTimeout)
-		err := patchIssueState(callCtx, a.client, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, "closed")
+		c, cancel := callCtx()
+		err := patchIssueState(c, a.client, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, "closed")
 		cancel()
 		if err != nil {
 			fmt.Printf("error closing issue: %s\n", describeAPIError(err))
 		}
 	}
 	fmt.Println(comment)
-	callCtx, cancel := context.WithTimeout(base, callTimeout)
+	c, cancel := callCtx()
 	defer cancel()
-	if _, _, err := a.client.Issues.CreateComment(callCtx, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, github.IssueCommentRequest{Body: comment}); err != nil {
+	if _, _, err := a.client.Issues.CreateComment(c, a.targetRepoOwner, a.targetRepoName, a.approvalIssueNumber, github.IssueCommentRequest{Body: comment}); err != nil {
 		fmt.Printf("error commenting on issue: %s\n", describeAPIError(err))
 	}
 }

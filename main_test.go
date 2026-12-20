@@ -54,7 +54,6 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = fmt.Fprintf(w, `{"id":%d}`, len(f.posted))
 	case r.Method == http.MethodPatch && r.URL.Path == "/repos/owner/repo/issues/1":
-		f.issueState = "closed"
 		if delay := f.closeDelay; delay > 0 {
 			f.mu.Unlock()
 			// The server only notices the client hanging up once the body is read.
@@ -66,6 +65,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			f.mu.Lock()
 		}
+		f.issueState = "closed"
 		_, _ = fmt.Fprint(w, `{}`)
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/issues/1":
 		// Forgejo-shaped: repository.owner is a string.
@@ -333,6 +333,27 @@ func TestCleanupWithoutCancelWaitsForSlowAPI(t *testing.T) {
 	}
 	if issueState(f) != "closed" {
 		t.Fatal("a slow close was cut off without a cancel")
+	}
+}
+
+func TestCancelDuringNormalCleanupShortensIt(t *testing.T) {
+	old := cancelledCallTimeout
+	cancelledCallTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { cancelledCallTimeout = old })
+
+	f, apprv := newFakeEnv(t, nil)
+	f.mu.Lock()
+	f.closeDelay = time.Minute
+	f.mu.Unlock()
+	ctx, cancel := context.WithCancel(waitCtx(t))
+	time.AfterFunc(50*time.Millisecond, cancel)
+	start := time.Now()
+	apprv.finish(ctx, decision{outcome: outcomeApproved})
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("cleanup took %s after a cancel", elapsed)
+	}
+	if got := posted(f); len(got) != 1 {
+		t.Fatalf("got comments %q, want the approval comment", got)
 	}
 }
 
