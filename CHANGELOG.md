@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/GlueOps/manual-approval/compare/v2.0.0...v2.0.1) (2026-12-20)
+
+
+### Miscellaneous Chores
+
+* stop forcing the release version now that v2.0.0 is out ([#133](https://github.com/GlueOps/manual-approval/issues/133)) ([b11e57e](https://github.com/GlueOps/manual-approval/commit/b11e57ec5ebdc8036b9a63ca878ca0881b3515d7))
+
 ## [2.0.0](https://github.com/GlueOps/manual-approval/compare/v1.13.1...v2.0.0) (2026-12-20)
 
 
