@@ -284,39 +284,79 @@ func validateInput() error {
 		missingEnvVars = append(missingEnvVars, envVarToken)
 	}
 
-	if os.Getenv(envVarApprovers) == "" {
-		missingEnvVars = append(missingEnvVars, envVarApprovers)
-	}
-
 	if len(missingEnvVars) > 0 {
 		return fmt.Errorf("missing env vars: %v", missingEnvVars)
 	}
 	return nil
 }
 
-// loadEnvironment parses every input before any issue exists.
+// inputName turns INPUT_FAIL-ON-DENIAL into fail-on-denial for messages.
+func inputName(envVar string) string {
+	return strings.ToLower(strings.TrimPrefix(envVar, "INPUT_"))
+}
+
+// The parse*Input helpers return def when the input is empty or invalid, and
+// add invalid values to errs so every problem is reported together.
+func parseBoolInput(envVar string, def bool, errs *[]error) bool {
+	raw := strings.TrimSpace(os.Getenv(envVar))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("input %s must be true or false, got %q", inputName(envVar), raw))
+		return def
+	}
+	return v
+}
+
+func parseIntInput(envVar string, def, minimum int, errs *[]error) int {
+	raw := strings.TrimSpace(os.Getenv(envVar))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < minimum {
+		*errs = append(*errs, fmt.Errorf("input %s must be a whole number of %d or more, got %q", inputName(envVar), minimum, raw))
+		return def
+	}
+	return v
+}
+
+// loadEnvironment parses every input before any issue exists. Format problems
+// are all reported together, before any API call.
 func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, error) {
 	if err := validateInput(); err != nil {
 		return nil, 0, err
 	}
 
-	approved := slices.Concat(approvedWords, readWords(envVarAdditionalApprovedWords))
-	denied := slices.Concat(deniedWords, readWords(envVarAdditionalDeniedWords))
+	var errs []error
+	approved := slices.Concat(approvedWords, readList(envVarAdditionalApprovedWords))
+	denied := slices.Concat(deniedWords, readList(envVarAdditionalDeniedWords))
 	if err := checkWords(approved, denied); err != nil {
-		return nil, 0, err
+		errs = append(errs, err)
+	}
+	entries := readList(envVarApprovers)
+	errs = append(errs, checkApproverEntries(entries)...)
+	minimumApprovals := parseIntInput(envVarMinimumApprovals, 0, 0, &errs)
+	excludeInitiator := parseBoolInput(envVarExcludeWorkflowInitiatorAsApprover, false, &errs)
+	failOnDenial := parseBoolInput(envVarFailOnDenial, true, &errs)
+	closeIssueMeansDenial := parseBoolInput(envVarCloseIssueMeansDenial, false, &errs)
+	allowCommentReasons := parseBoolInput(envVarAllowCommentReasons, false, &errs)
+	pollingInterval := time.Duration(parseIntInput(envVarPollingIntervalSeconds, int(defaultPollingInterval/time.Second), 1, &errs)) * time.Second
+	runID, err := strconv.Atoi(os.Getenv(envVarRunID))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("error getting runID: %w", err))
+	}
+	if len(errs) > 0 {
+		return nil, 0, errors.Join(errs...)
 	}
 	approvedWords, deniedWords = approved, denied
 
 	targetRepoName := os.Getenv(envVarTargetRepo)
 	targetRepoOwner := os.Getenv(envVarTargetRepoOwner)
-
 	repoFullName := os.Getenv(envVarRepoFullName)
-	runID, err := strconv.Atoi(os.Getenv(envVarRunID))
-	if err != nil {
-		return nil, 0, fmt.Errorf("error getting runID: %w", err)
-	}
 	repoOwner := os.Getenv(envVarRepoOwner)
-
 	if targetRepoName == "" || targetRepoOwner == "" {
 		parts := strings.SplitN(repoFullName, "/", 2)
 		targetRepoOwner = parts[0]
@@ -328,42 +368,21 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 		return nil, 0, fmt.Errorf("error connecting to server: %w", err)
 	}
 
-	approvers, err := retrieveApprovers(ctx, client, repoOwner)
-	if err != nil {
-		return nil, 0, fmt.Errorf("error retrieving approvers: %w", err)
+	initiator := os.Getenv(envVarWorkflowInitiator)
+	approvers, excluded := retrieveApprovers(ctx, client, repoOwner, entries, initiator, excludeInitiator)
+	// Team lookups swallow errors, so after a cancel every entry looks like a username.
+	if ctx.Err() != nil {
+		return nil, 0, ctx.Err()
 	}
-
-	failOnDenial := true
-	if raw := os.Getenv(envVarFailOnDenial); raw != "" {
-		if failOnDenial, err = strconv.ParseBool(raw); err != nil {
-			return nil, 0, fmt.Errorf("error parsing fail on denial: %w", err)
-		}
+	note := ""
+	if excluded {
+		note = fmt.Sprintf(" after excluding the workflow initiator %s (exclude-workflow-initiator-as-approver)", initiator)
 	}
-
-	closeIssueMeansDenial := false
-	if raw := os.Getenv(envVarCloseIssueMeansDenial); raw != "" {
-		if closeIssueMeansDenial, err = strconv.ParseBool(raw); err != nil {
-			return nil, 0, fmt.Errorf("error parsing close-issue-means-denial: %w", err)
-		}
+	if len(approvers) == 0 {
+		return nil, 0, fmt.Errorf("no approvers left%s; add approvers", note)
 	}
-
-	allowCommentReasons := false
-	if raw := os.Getenv(envVarAllowCommentReasons); raw != "" {
-		if allowCommentReasons, err = strconv.ParseBool(raw); err != nil {
-			return nil, 0, fmt.Errorf("error parsing allow-comment-reasons: %w", err)
-		}
-	}
-
-	pollingInterval := defaultPollingInterval
-	if raw := os.Getenv(envVarPollingIntervalSeconds); raw != "" {
-		pollingIntervalSeconds, err := strconv.Atoi(raw)
-		if err != nil {
-			return nil, 0, fmt.Errorf("error parsing polling interval: %w", err)
-		}
-		if pollingIntervalSeconds <= 0 {
-			return nil, 0, errors.New("error: polling interval must be greater than 0")
-		}
-		pollingInterval = time.Duration(pollingIntervalSeconds) * time.Second
+	if minimumApprovals > len(approvers) {
+		return nil, 0, fmt.Errorf("minimum-approvals is %d but there are only %d approver(s) (%s)%s; lower minimum-approvals or add approvers", minimumApprovals, len(approvers), strings.Join(approvers, ", "), note)
 	}
 
 	issueTitle := os.Getenv(envVarIssueTitle)
@@ -376,20 +395,7 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 		issueBody = string(fileContents)
 	}
 
-	minimumApprovals := 0
-	if raw := os.Getenv(envVarMinimumApprovals); raw != "" {
-		if minimumApprovals, err = strconv.Atoi(raw); err != nil {
-			return nil, 0, fmt.Errorf("error parsing minimum approvals: %w", err)
-		}
-	}
-
-	parts := strings.Split(os.Getenv(envVarIssueLabels), ",")
-	issueLabels := make([]string, 0, len(parts))
-	for _, label := range parts {
-		if trimmed := strings.TrimSpace(label); trimmed != "" {
-			issueLabels = append(issueLabels, trimmed)
-		}
-	}
+	issueLabels := readList(envVarIssueLabels)
 	fmt.Printf("Parsed %d labels\n", len(issueLabels))
 
 	apprv, err := newApprovalEnvironment(client, repoFullName, repoOwner, runID, approvers, minimumApprovals, issueTitle, issueBody, targetRepoOwner, targetRepoName, failOnDenial, closeIssueMeansDenial, allowCommentReasons, issueLabels)

@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-func TestReadWordsDropsEmptyEntries(t *testing.T) {
+func TestReadListDropsEmptyEntries(t *testing.T) {
 	t.Setenv(envVarAdditionalApprovedWords, " shipit, ,lgtm2,")
-	if got := readWords(envVarAdditionalApprovedWords); !slices.Equal(got, []string{"shipit", "lgtm2"}) {
+	if got := readList(envVarAdditionalApprovedWords); !slices.Equal(got, []string{"shipit", "lgtm2"}) {
 		t.Fatalf("got %q", got)
 	}
 }

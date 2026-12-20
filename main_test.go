@@ -31,6 +31,7 @@ type fakeAPI struct {
 	failComments int // fail this many comment POSTs first
 	closeDelay   time.Duration
 	issueState   string
+	teams        map[string][]string // team slug -> member logins
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +76,17 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues":
 		_, _ = fmt.Fprint(w, `{"number":1,"html_url":"https://github.example.com/owner/repo/issues/1"}`)
 	case strings.HasPrefix(r.URL.Path, "/orgs/owner/teams/"):
-		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+		slug := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/orgs/owner/teams/"), "/members")
+		members, ok := f.teams[slug]
+		if !ok {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			break
+		}
+		users := make([]*github.User, 0, len(members))
+		for _, m := range members {
+			users = append(users, &github.User{Login: new(m)})
+		}
+		_ = json.NewEncoder(w).Encode(users)
 	default:
 		f.t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		http.Error(w, "unexpected", http.StatusNotFound)
