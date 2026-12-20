@@ -3,7 +3,7 @@ module github.com/trstringer/manual-approval
 go 1.25.0
 
 require (
-	github.com/google/go-github/v43 v43.0.0
+	github.com/google/go-github/v48 v48.2.0
 	golang.org/x/oauth2 v0.33.0
 )
 
