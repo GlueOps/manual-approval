@@ -10,7 +10,7 @@ Pause a GitHub Actions workflow until approvers approve it by commenting on an i
 
 1. The action opens an issue that lists the approvers and assigns them. Approvers need at least read access to the repository the issue is opened in.
 2. Approvers comment an approve word (`approve`, `approved`, `lgtm`, `yes`) or a deny word (`deny`, `denied`, `no`). Case doesn't matter, and a trailing `.` or `!` is fine.
-3. Once enough approvers approve, the step passes. If one denies first, it fails (unless `fail-on-denial: false`). An approval can't be withdrawn: once it counts, that approver's later comments, deny included, are ignored.
+3. Once enough approvers approve, the step passes. If one denies first, it fails (unless `fail-on-denial: false`). Once an approval counts, that approver's later comments, deny included, are ignored; editing or deleting the approving comment before enough approvals are in still changes the count.
 4. The action closes the issue with a comment saying how it ended.
 
 ## Pinning a version
