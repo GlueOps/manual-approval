@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/GlueOps/manual-approval/compare/v2.0.1...v2.1.0) (2026-12-21)
+
+
+### Features
+
+* publish a prebuilt image for each release ([#143](https://github.com/GlueOps/manual-approval/issues/143)) ([96ea5ff](https://github.com/GlueOps/manual-approval/commit/96ea5ff238c9ea4cd9a968c6977c656503d28910))
+
 ## [2.0.1](https://github.com/GlueOps/manual-approval/compare/v2.0.0...v2.0.1) (2026-12-20)
 
 
