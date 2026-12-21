@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -42,7 +43,16 @@ func retrieveApprovers(ctx context.Context, client *github.Client, org, targetOw
 	var errs []error
 	var assignable map[string]bool
 	for _, entry := range entries {
-		users := expandGroupFromUser(ctx, client, org, entry)
+		users, lookupErr := expandGroupFromUser(ctx, client, org, entry)
+		if lookupErr != nil {
+			return nil, nil, false, fmt.Errorf("couldn't look up whether %q is a team in %s: %s", entry, org, describeAPIError(lookupErr))
+		}
+		if users != nil {
+			if ambiguous := checkNotAlsoUser(ctx, client, org, entry); ambiguous != nil {
+				errs = append(errs, ambiguous)
+				continue
+			}
+		}
 		if users == nil {
 			// App bots skip the check: an App can only comment where it's installed.
 			if !strings.HasSuffix(entry, "[bot]") {
@@ -120,8 +130,11 @@ func listAssignable(ctx context.Context, client *github.Client, owner, repo stri
 	}
 }
 
-// expandGroupFromUser returns the team's members, or nil if userOrTeam isn't a team.
-func expandGroupFromUser(ctx context.Context, client *github.Client, org, userOrTeam string) []string {
+// expandGroupFromUser returns the team's members, or nil if userOrTeam isn't a
+// team the token can read. Only 404 and 403 mean that (GITHUB_TOKEN can't read
+// teams; Forgejo has no lookup by name). Any other failure is returned: treating
+// a team that failed to load as a username would let a same-named user approve.
+func expandGroupFromUser(ctx context.Context, client *github.Client, org, userOrTeam string) ([]string, error) {
 	fmt.Printf("Attempting to expand user %s/%s as a group (may not succeed)\n", org, userOrTeam)
 
 	// GitHub replaces periods in the team name with hyphens. If a period is
@@ -131,15 +144,49 @@ func expandGroupFromUser(ctx context.Context, client *github.Client, org, userOr
 
 	users, _, err := client.Teams.ListTeamMembersBySlug(ctx, org, formattedUserOrTeam, &github.TeamListTeamMembersOptions{})
 	if err != nil {
-		fmt.Printf("%v\n", err)
-		return nil
+		if isNotFoundOrForbidden(err) {
+			fmt.Printf("%v\n", err)
+			return nil, nil
+		}
+		return nil, err
 	}
 
 	userNames := make([]string, 0, len(users))
 	for _, user := range users {
 		userNames = append(userNames, user.GetLogin())
 	}
-	return userNames
+	return userNames, nil
+}
+
+// isNotFoundOrForbidden reports a plain 404 or 403. Rate limits also come as
+// 403 but are their own error types, so they don't match.
+func isNotFoundOrForbidden(err error) bool {
+	if _, ok := errors.AsType[*github.RateLimitError](err); ok {
+		return false
+	}
+	if _, ok := errors.AsType[*github.AbuseRateLimitError](err); ok {
+		return false
+	}
+	e, ok := errors.AsType[*github.ErrorResponse](err)
+	return ok && e.Response != nil && (e.Response.StatusCode == http.StatusNotFound || e.Response.StatusCode == http.StatusForbidden)
+}
+
+// checkNotAlsoUser fails if a team slug is also the login of a GitHub user:
+// any org member can create a team, so a team named after a listed user would
+// otherwise silently replace that user with the team's members. Organizations
+// can't comment, so a slug that matches an organization's login is fine.
+func checkNotAlsoUser(ctx context.Context, client *github.Client, org, entry string) error {
+	user, resp, err := client.Users.Get(ctx, entry)
+	switch {
+	case err == nil && user.GetType() == "Organization":
+		return nil
+	case err == nil:
+		return fmt.Errorf("approver %q is both a team in %s and a GitHub user, so it's unclear who may approve; rename the team or list its members instead", entry, org)
+	case resp != nil && resp.StatusCode == http.StatusNotFound:
+		return nil
+	default:
+		return fmt.Errorf("couldn't check whether team %q in %s is also a GitHub user: %s", entry, org, describeAPIError(err))
+	}
 }
 
 // GitHub logins are case-insensitive; keep the first spelling of each.
