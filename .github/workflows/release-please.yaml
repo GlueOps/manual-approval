@@ -10,12 +10,16 @@ concurrency:
   group: release-please
   cancel-in-progress: false
 
-# The App token does all the work; GITHUB_TOKEN gets nothing.
+# The App token runs release-please; GITHUB_TOKEN gets only what publish-image names.
 permissions: {}
 
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
       # App token, not GITHUB_TOKEN, so release PRs run CI. It defaults to this repo; the
       # permissions are named so a wider App installation can't widen this token. Asking for
@@ -28,8 +32,59 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  # Publishes the image for `uses: docker://ghcr.io/glueops/manual-approval:vX.Y.Z@sha256:...`.
+  # A failed run can be re-run: it rebuilds the tagged commit and moves the tags to that build.
+  publish-image:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/glueops/manual-approval
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ needs.release-please.outputs.sha }}
+          persist-credentials: false
+
+      - name: Build and push
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          SHA: ${{ needs.release-please.outputs.sha }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use --driver docker-container \
+            --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          # GitHub's attestation below replaces BuildKit's own, which would add unknown/unknown entries to the index.
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
+            --annotation "index,manifest:org.opencontainers.image.source=$SOURCE" \
+            --annotation "index,manifest:org.opencontainers.image.revision=$SHA" \
+            --annotation "index,manifest:org.opencontainers.image.version=$TAG" \
+            --annotation "index,manifest:org.opencontainers.image.licenses=MIT" \
+            -t "$IMAGE:$TAG" -t "$IMAGE:sha-$SHA" \
+            --metadata-file meta.json --push .
+          digest=$(jq -r '."containerimage.digest"' meta.json)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Pushed \`$IMAGE:$TAG@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
