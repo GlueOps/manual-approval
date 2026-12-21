@@ -904,18 +904,17 @@ func TestLoadEnvironmentDefaultsMatchActionYAML(t *testing.T) {
 	}
 
 	keepWords(t)
-	// The initiator is the only approver, so loading fails if excluding it is the default.
-	setFakeEnv(t, map[string]string{envVarFailOnDenial: "", envVarExcludeWorkflowInitiatorAsApprover: "", envVarWorkflowInitiator: "login1"})
-	excludeInitiator := false
-	a, polling, err := loadEnvironment(waitCtx(t))
-	if err != nil && strings.Contains(err.Error(), "excluding the workflow initiator") {
-		excludeInitiator = true
-		t.Setenv(envVarWorkflowInitiator, "")
-		a, polling, err = loadEnvironment(waitCtx(t))
+	setFakeEnv(t, map[string]string{envVarApprovers: "login1,login2", envVarWorkflowInitiator: "login1"})
+	// docker:// steps leave inputs without a with: value unset.
+	for _, v := range []string{envVarExcludeWorkflowInitiatorAsApprover, envVarFailOnDenial, envVarPollingIntervalSeconds,
+		envVarCloseIssueMeansDenial, envVarAllowCommentReasons, envVarMinimumApprovals, envVarTimeoutMinutes} {
+		setOrUnset(t, v, "")
 	}
+	a, polling, err := loadEnvironment(waitCtx(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	excludeInitiator := !slices.Contains(a.issueApprovers, "login1")
 	codeDefaults := map[string]string{
 		"exclude-workflow-initiator-as-approver": strconv.FormatBool(excludeInitiator),
 		"fail-on-denial":                         strconv.FormatBool(a.failOnDenial),
