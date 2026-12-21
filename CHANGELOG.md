@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.1.1](https://github.com/GlueOps/manual-approval/compare/v2.1.0...v2.1.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* assign only approvers GitHub can assign, so bot approvers and team members without access no longer fail issue creation ([73cf26d](https://github.com/GlueOps/manual-approval/commit/73cf26df2f3c2513012126a8c8ef09dd139e1198))
+* split long issue bodies within GitHub's comment limit and skip blank bodies ([73cf26d](https://github.com/GlueOps/manual-approval/commit/73cf26df2f3c2513012126a8c8ef09dd139e1198))
+
+
+### Tests
+
+* cover approve and deny runs, bot approvers, the body file, rate limits and assignee pagination ([73cf26d](https://github.com/GlueOps/manual-approval/commit/73cf26df2f3c2513012126a8c8ef09dd139e1198))
+
 ## [2.1.0](https://github.com/GlueOps/manual-approval/compare/v2.0.1...v2.1.0) (2026-12-21)
 
 
