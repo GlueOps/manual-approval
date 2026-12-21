@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -886,41 +887,50 @@ func TestTimedOutWithNoSuccessfulCheckSaysSo(t *testing.T) {
 
 // docker:// users get no defaults from action.yaml, so the code's defaults must match it.
 func TestLoadEnvironmentDefaultsMatchActionYAML(t *testing.T) {
-	want := map[string]string{
-		"exclude-workflow-initiator-as-approver": "false",
-		"fail-on-denial":                         "true",
-		"polling-interval-seconds":               "10",
-		"close-issue-means-denial":               "false",
-		"allow-comment-reasons":                  "false",
-	}
 	raw, err := os.ReadFile("action.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{}
+	yamlDefaults := map[string]string{}
 	var input string
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		if name, ok := strings.CutPrefix(line, "  "); ok && !strings.HasPrefix(name, " ") {
 			input = strings.TrimSuffix(name, ":")
 		} else if v, ok := strings.CutPrefix(line, "    default: "); ok {
 			if v = strings.Trim(v, `'"`); v != "" {
-				got[input] = v
+				yamlDefaults[input] = v
 			}
 		}
 	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("action.yaml defaults %v, want %v; keep them in step with loadEnvironment", got, want)
-	}
 
 	keepWords(t)
-	// With the initiator as the only approver, excluding it by default would fail.
+	// The initiator is the only approver, so loading fails if excluding it is the default.
 	setFakeEnv(t, map[string]string{envVarFailOnDenial: "", envVarExcludeWorkflowInitiatorAsApprover: "", envVarWorkflowInitiator: "login1"})
+	excludeInitiator := false
 	a, polling, err := loadEnvironment(waitCtx(t))
+	if err != nil && strings.Contains(err.Error(), "excluding the workflow initiator") {
+		excludeInitiator = true
+		t.Setenv(envVarWorkflowInitiator, "")
+		a, polling, err = loadEnvironment(waitCtx(t))
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.failOnDenial || a.closeIssueMeansDenial || a.allowCommentReasons || a.minimumApprovals != 0 || a.timeout != 0 || polling != 10*time.Second {
-		t.Fatalf("got failOnDenial=%t closeIssueMeansDenial=%t allowCommentReasons=%t minimumApprovals=%d timeout=%s polling=%s",
-			a.failOnDenial, a.closeIssueMeansDenial, a.allowCommentReasons, a.minimumApprovals, a.timeout, polling)
+	codeDefaults := map[string]string{
+		"exclude-workflow-initiator-as-approver": strconv.FormatBool(excludeInitiator),
+		"fail-on-denial":                         strconv.FormatBool(a.failOnDenial),
+		"polling-interval-seconds":               strconv.Itoa(int(polling / time.Second)),
+		"close-issue-means-denial":               strconv.FormatBool(a.closeIssueMeansDenial),
+		"allow-comment-reasons":                  strconv.FormatBool(a.allowCommentReasons),
+	}
+	// Unset in action.yaml; the code must also leave them off.
+	if a.minimumApprovals != 0 {
+		codeDefaults["minimum-approvals"] = strconv.Itoa(a.minimumApprovals)
+	}
+	if a.timeout != 0 {
+		codeDefaults["timeout-minutes"] = strconv.Itoa(int(a.timeout / time.Minute))
+	}
+	if !maps.Equal(yamlDefaults, codeDefaults) {
+		t.Fatalf("action.yaml defaults %v, but the code defaults to %v", yamlDefaults, codeDefaults)
 	}
 }
