@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.2.0](https://github.com/GlueOps/manual-approval/compare/v2.1.2...v2.2.0) (2026-12-21)
+
+
+### Features
+
+* **deps:** update actions/create-github-app-token action to v3.4.0 ([#100](https://github.com/GlueOps/manual-approval/issues/100)) ([f044fca](https://github.com/GlueOps/manual-approval/commit/f044fcabd7005588e0276f530564ba0cdfde4ff6))
+* **deps:** update actions/setup-go action to v7 ([#33](https://github.com/GlueOps/manual-approval/issues/33)) ([d6a6480](https://github.com/GlueOps/manual-approval/commit/d6a648097e86cc0b3fe92aa48007aa0646274163))
+* **deps:** update ossf/scorecard-action action to v2.6.0 ([#28](https://github.com/GlueOps/manual-approval/issues/28)) ([2ee5a25](https://github.com/GlueOps/manual-approval/commit/2ee5a2597c0bd181747fa2b376d2987fc5afd569))
+
+
+### Dependencies
+
+* update actions/checkout action to v7.0.1 ([#9](https://github.com/GlueOps/manual-approval/issues/9)) ([2e62d81](https://github.com/GlueOps/manual-approval/commit/2e62d81332aa62926b9b46673976a9b158d5ffeb))
+* update actions/dependency-review-action action to v5.0.1 ([#10](https://github.com/GlueOps/manual-approval/issues/10)) ([7272e56](https://github.com/GlueOps/manual-approval/commit/7272e561cfdacccb51af3c36a27eccc430e929ef))
+* update actions/upload-artifact action to v7.0.2 ([#11](https://github.com/GlueOps/manual-approval/issues/11)) ([afcf30c](https://github.com/GlueOps/manual-approval/commit/afcf30c25d414094b277ffbda0761d8ff09e58b5))
+* update github/codeql-action action to v4.39.4 ([c6e3d79](https://github.com/GlueOps/manual-approval/commit/c6e3d79eeb62439a9b9048f8058b8bbeae74dd3c))
+
 ## [2.1.2](https://github.com/GlueOps/manual-approval/compare/v2.1.1...v2.1.2) (2026-12-21)
 
 
