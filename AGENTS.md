@@ -26,6 +26,7 @@ make tidy-check  # fails if go.mod, go.sum or vendor/ differ from a fresh tidy +
 make test        # go vet + go test -race
 make lint        # golangci-lint
 make build       # docker build -t manual-approval:dev .
+make builder     # buildx builder on the pinned BuildKit, for multi-platform builds (CI and release)
 ```
 
 CI runs the same targets, plus a smoke job that runs the image and the action (`uses: ./`) with bad input. The E2E workflow runs the real action against this repo's issues to check timeouts and cancels.

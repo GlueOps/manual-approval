@@ -886,8 +886,35 @@ func TestTimedOutWithNoSuccessfulCheckSaysSo(t *testing.T) {
 
 // docker:// users get no defaults from action.yaml, so the code's defaults must match it.
 func TestLoadEnvironmentDefaultsMatchActionYAML(t *testing.T) {
+	want := map[string]string{
+		"exclude-workflow-initiator-as-approver": "false",
+		"fail-on-denial":                         "true",
+		"polling-interval-seconds":               "10",
+		"close-issue-means-denial":               "false",
+		"allow-comment-reasons":                  "false",
+	}
+	raw, err := os.ReadFile("action.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	var input string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if name, ok := strings.CutPrefix(line, "  "); ok && !strings.HasPrefix(name, " ") {
+			input = strings.TrimSuffix(name, ":")
+		} else if v, ok := strings.CutPrefix(line, "    default: "); ok {
+			if v = strings.Trim(v, `'"`); v != "" {
+				got[input] = v
+			}
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("action.yaml defaults %v, want %v; keep them in step with loadEnvironment", got, want)
+	}
+
 	keepWords(t)
-	setFakeEnv(t, map[string]string{envVarFailOnDenial: "", envVarExcludeWorkflowInitiatorAsApprover: ""})
+	// With the initiator as the only approver, excluding it by default would fail.
+	setFakeEnv(t, map[string]string{envVarFailOnDenial: "", envVarExcludeWorkflowInitiatorAsApprover: "", envVarWorkflowInitiator: "login1"})
 	a, polling, err := loadEnvironment(waitCtx(t))
 	if err != nil {
 		t.Fatal(err)
