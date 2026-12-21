@@ -68,6 +68,8 @@ Settled; reviewers shouldn't re-raise these.
 - **No code owners** for now (single maintainer); the org ruleset requires one approving review.
 - **Renovate, not Dependabot** (the org-wide `public-glueops-renovatebot`), with the org's commit types (`deps:` for patch and digest updates, `feat(deps):` for minor and major). It updates the same image in both Dockerfiles in one PR, so the CI Go-version check passes, and re-vendors Go modules. `renovate.json` adds `go mod tidy` and import-path rewrites, updates pre-commit hooks through a regex manager that keeps `rev: <sha> # vX.Y.Z` (the built-in pre-commit manager replaces the SHA with a tag), and collapses go-github majors into one PR. GitHub's Dependabot security alerts stay on.
 - **Alpine suffix:** Renovate keeps the builder's `-alpineX.Y` tag suffix, so when golang stops publishing that suffix, bump it by hand (the Go-version check will flag the drift).
+- **Assignees** are the approvers who can be assigned issues in the target repo, up to 10 (GitHub rejects the whole issue for one it can't assign). Everyone else is still listed and can approve. This isn't the deferred "assignee fallback". A failed assignee lookup for team members assigns nobody and continues; for plain users it still fails closed.
+- **Secondary rate limit without `Retry-After`:** go-github waits until the primary reset (up to an hour). Kept: shortening it means bypassing go-github's own rate-limit checks, and the deadline still ends the wait.
 - **Accepted risks:**
   - The release-please App private key is an org secret visible to all GlueOps repos, so any org writer could read it from a branch workflow.
   - Base-image CVE fixes reach consumers only through a new release.

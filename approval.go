@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/go-github/v93/github"
 )
@@ -27,6 +28,7 @@ type approvalEnvironment struct {
 	issueBody             string
 	issueLabels           []string
 	issueApprovers        []string
+	issueAssignees        []string // the approvers who can be assigned
 	minimumApprovals      int
 	targetRepoOwner       string
 	targetRepoName        string
@@ -119,11 +121,12 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 
 	var err error
 	fmt.Printf(
-		"Creating issue in repo %s/%s with the following content:\nTitle: %s\nApprovers: %s\nBody:\n%s\n",
+		"Creating issue in repo %s/%s with the following content:\nTitle: %s\nApprovers: %s\nAssignees: %s\nBody:\n%s\n",
 		a.targetRepoOwner,
 		a.targetRepoName,
 		issueTitle,
 		a.issueApprovers,
+		a.issueAssignees,
 		issueBody,
 	)
 	// Use NewRequest+Do with a minimal response struct rather than client.Issues.Create.
@@ -140,7 +143,7 @@ func (a *approvalEnvironment) createApprovalIssue(ctx context.Context) error {
 		&github.CreateIssueRequest{
 			Title:     issueTitle,
 			Body:      &issueBody,
-			Assignees: a.issueApprovers,
+			Assignees: a.issueAssignees,
 			Labels:    a.issueLabels,
 		},
 	)
@@ -424,76 +427,35 @@ func formatAcceptedWords(words []string) string {
 	return strings.Join(quotedWords, ", ")
 }
 
-func splitLongLine(line string, maxL int) ([]string, bool) {
-	if len(line) <= maxL {
-		return []string{line}, false
-	}
+// GitHub's limit is 65536 characters; counting bytes keeps every chunk within it.
+const maxCommentBytes = 65536
 
-	words := strings.Fields(line)
-	var result []string
-	var currentLine string
-
-	for _, word := range words {
-		if len(currentLine)+len(word)+1 > maxL {
-			result = append(result, currentLine)
-			currentLine = word
-		} else {
-			if currentLine != "" {
-				currentLine += " "
+// splitLongString cuts s into comment-sized chunks that join back to s: at the
+// last newline that fits, else the last space, else a character boundary.
+// Whitespace-only chunks are dropped because GitHub rejects blank comments.
+func splitLongString(s string) []string {
+	var chunks []string
+	for s != "" {
+		cut := len(s)
+		if cut > maxCommentBytes {
+			window := s[:maxCommentBytes]
+			cut = strings.LastIndexByte(window, '\n') + 1
+			if cut == 0 {
+				cut = strings.LastIndexByte(window, ' ') + 1
 			}
-			currentLine += word
-		}
-	}
-	if currentLine != "" {
-		result = append(result, currentLine)
-	}
-	return result, true
-}
-
-func splitLongString(input string) []string {
-	maxLength := 65536
-	var result []string
-
-	lines := strings.Split(input, "\n")
-	currentChunk := strings.Builder{}
-	currentLength := 0
-
-	for i, line := range lines {
-		lineLength := len(line)
-		if i < len(lines)-1 {
-			lineLength++
-		}
-
-		if currentLength+lineLength > maxLength {
-			if currentChunk.Len() > 0 {
-				result = append(result, currentChunk.String())
-				currentChunk.Reset()
-				currentLength = 0
+			if cut == 0 {
+				cut = maxCommentBytes
+				for !utf8.RuneStart(s[cut]) {
+					cut--
+				}
 			}
 		}
-
-		lineSplit, isLongLine := splitLongLine(line, maxLength)
-		if isLongLine {
-			if currentChunk.Len() > 0 {
-				result = append(result, currentChunk.String())
-				currentChunk.Reset()
-			}
-			result = append(result, lineSplit[:len(lineSplit)-1]...)
-			currentChunk.WriteString(lineSplit[len(lineSplit)-1])
-			currentLength = len(lineSplit[len(lineSplit)-1])
-		} else {
-			currentChunk.WriteString(line)
-			currentLength += lineLength
+		if strings.TrimSpace(s[:cut]) != "" {
+			chunks = append(chunks, s[:cut])
 		}
-
-		if i < len(lines)-1 {
-			currentChunk.WriteString("\n")
-		}
+		s = s[cut:]
 	}
-	if currentChunk.Len() > 0 {
-		result = append(result, currentChunk.String())
-	}
-	return result
+	return chunks
 }
 
 func minutes(d time.Duration) string {

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/go-github/v93/github"
 )
@@ -34,7 +35,7 @@ type fakeAPI struct {
 	closeDelay   time.Duration
 	issueState   string
 	teams        map[string][]string // team slug -> member logins
-	onCreate     func(body string)
+	created      *github.CreateIssueRequest
 	// assignable lists who can be assigned issues; nil means the default test logins.
 	assignable       []string
 	assignableStatus int // if set, the assignees list returns this status
@@ -54,6 +55,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/1/comments":
 		var c github.IssueCommentRequest
 		_ = json.NewDecoder(r.Body).Decode(&c)
+		// GitHub rejects blank and over-long comments.
+		if strings.TrimSpace(c.GetBody()) == "" || utf8.RuneCountInString(c.GetBody()) > 65536 {
+			f.mu.Unlock()
+			http.Error(w, `{"message":"Validation Failed","errors":[{"resource":"IssueComment","code":"unprocessable","field":"data"}]}`, http.StatusUnprocessableEntity)
+			return
+		}
 		f.posted = append(f.posted, c.Body)
 		if f.failComments > 0 {
 			f.failComments--
@@ -80,10 +87,16 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Forgejo-shaped: repository.owner is a string.
 		_, _ = fmt.Fprintf(w, `{"number":1,"state":%q,"repository":{"owner":"owner"}}`, f.issueState)
 	case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues":
-		if f.onCreate != nil {
-			var req github.CreateIssueRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			f.onCreate(req.GetBody())
+		var req github.CreateIssueRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		f.created = &req
+		// Like GitHub, one assignee who can't be assigned fails the whole issue.
+		for _, a := range req.GetAssignees() {
+			if !slices.ContainsFunc(f.assignableLogins(), func(l string) bool { return strings.EqualFold(l, a) }) {
+				f.mu.Unlock()
+				http.Error(w, `{"message":"Validation Failed","errors":[{"resource":"Issue","field":"assignees","code":"invalid"}]}`, http.StatusUnprocessableEntity)
+				return
+			}
 		}
 		_, _ = fmt.Fprint(w, `{"number":1,"html_url":"https://github.example.com/owner/repo/issues/1","created_at":"2026-12-20T15:00:00Z"}`)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/assignees"):
@@ -91,9 +104,13 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(f.assignableStatus)
 			break
 		}
-		logins := f.assignable
-		if logins == nil {
-			logins = []string{"login1", "login2", "login3", "alice", "bob", "carol"}
+		logins := f.assignableLogins()
+		// GitHub pages at 100.
+		if page, _ := strconv.Atoi(r.URL.Query().Get("page")); page > 1 {
+			logins = logins[min(100, len(logins)):]
+		} else if len(logins) > 100 {
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?per_page=100&page=2>; rel="next"`, r.Host, r.URL.Path))
+			logins = logins[:100]
 		}
 		users := make([]*github.User, 0, len(logins))
 		for _, l := range logins {
@@ -117,6 +134,20 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unexpected", http.StatusNotFound)
 	}
 	f.mu.Unlock()
+}
+
+func (f *fakeAPI) assignableLogins() []string {
+	if f.assignable == nil {
+		return []string{"login1", "login2", "login3", "alice", "bob", "carol"}
+	}
+	return f.assignable
+}
+
+// createdIssue returns the issue create request, read under the lock.
+func (f *fakeAPI) createdIssue() *github.CreateIssueRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.created
 }
 
 // state reads the fake's counters under its lock (the race detector can't see
@@ -157,9 +188,14 @@ func newFakeEnv(t *testing.T, list func(n int, w http.ResponseWriter, r *http.Re
 }
 
 func writeComments(t *testing.T, w http.ResponseWriter, bodies ...string) {
+	writeCommentsBy(t, w, "login1", bodies...)
+}
+
+// writeCommentsBy writes comments from login; IDs start at 100, above the fake's posted ones.
+func writeCommentsBy(t *testing.T, w http.ResponseWriter, login string, bodies ...string) {
 	comments := make([]*github.IssueComment, 0, len(bodies))
 	for i, body := range bodies {
-		comments = append(comments, &github.IssueComment{ID: new(int64(i + 100)), User: &github.User{Login: new("login1")}, Body: new(body)})
+		comments = append(comments, &github.IssueComment{ID: new(int64(i + 100)), User: &github.User{Login: new(login)}, Body: new(body)})
 	}
 	if err := json.NewEncoder(w).Encode(comments); err != nil {
 		t.Error(err)
@@ -192,6 +228,7 @@ func TestOutcomeExitCode(t *testing.T) {
 		{outcomeDenied, true, 1},
 		{outcomeDenied, false, 0},
 		{outcomeCancelled, false, 1},
+		{outcomeTimedOut, false, 1},
 		{outcomeError, false, 1},
 	}
 	for _, tc := range testCases {
@@ -832,13 +869,10 @@ func TestTimeoutInput(t *testing.T) {
 func TestIssueShowsExpiryAndCutoffUsesGitHubTime(t *testing.T) {
 	f, apprv := newFakeEnv(t, nil)
 	apprv.timeout = time.Hour
-	var body string
-	f.mu.Lock()
-	f.onCreate = func(b string) { body = b }
-	f.mu.Unlock()
 	if err := apprv.createApprovalIssue(waitCtx(t)); err != nil {
 		t.Fatal(err)
 	}
+	body := f.createdIssue().GetBody()
 	if !strings.Contains(body, "Expires ") || !strings.Contains(body, "(60 minutes after this request)") {
 		t.Fatalf("issue body lacks the expiry:\n%s", body)
 	}
@@ -931,5 +965,216 @@ func TestLoadEnvironmentDefaultsMatchActionYAML(t *testing.T) {
 	}
 	if !maps.Equal(yamlDefaults, codeDefaults) {
 		t.Fatalf("action.yaml defaults %v, but the code defaults to %v", yamlDefaults, codeDefaults)
+	}
+}
+
+func TestRunBotApproverApproves(t *testing.T) {
+	keepWords(t)
+	f := setFakeEnv(t, map[string]string{
+		envVarApprovers:        "login1,my-app[bot]",
+		envVarMinimumApprovals: "1",
+		envVarIssueTitle:       "Deploy?",
+		envVarIssueLabels:      "deploy,prod",
+	}, func(f *fakeAPI) {
+		f.list = func(n int, w http.ResponseWriter, r *http.Request) { writeCommentsBy(t, w, "my-app[bot]", "Approved!") }
+	})
+	if code := run(waitCtx(t)); code != 0 {
+		t.Fatalf("got exit %d, want 0", code)
+	}
+	created := f.createdIssue()
+	if !slices.Equal(created.GetAssignees(), []string{"login1"}) || created.GetTitle() != "Deploy?" || !slices.Equal(created.GetLabels(), []string{"deploy", "prod"}) {
+		t.Fatalf("got assignees %v, title %q, labels %v", created.GetAssignees(), created.GetTitle(), created.GetLabels())
+	}
+	if !strings.Contains(created.GetBody(), "> * @my-app[bot]") {
+		t.Fatalf("issue body doesn't list the bot:\n%s", created.GetBody())
+	}
+	out := readOutput(t)
+	for _, want := range []string{"issue-number=1", "issue-url=https://github.example.com/owner/repo/issues/1", "approval-status=approved", "approval-comment=Approved!", "approved-by=my-app[bot]"} {
+		if !strings.Contains(out, want+"\n") && !strings.HasSuffix(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	want := []string{"POST /repos/owner/repo/issues", "PATCH /repos/owner/repo/issues/1", "POST /repos/owner/repo/issues/1/comments"}
+	if got := f.writes(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got writes %v, want %v", got, want)
+	}
+}
+
+// An approver who can't be assigned still counts toward "all approvers".
+func TestUnassignedApproverStillRequired(t *testing.T) {
+	keepWords(t)
+	setFakeEnv(t, map[string]string{envVarApprovers: "login1,my-app[bot]", envVarMinimumApprovals: "0"})
+	apprv, _, err := loadEnvironment(waitCtx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if apprv.requiredApprovals() != 2 || !slices.Equal(apprv.issueAssignees, []string{"login1"}) {
+		t.Fatalf("got %d required, assignees %v; want 2 and [login1]", apprv.requiredApprovals(), apprv.issueAssignees)
+	}
+	got, err := approvalFromComments([]*github.IssueComment{approvalComment(1, "login1", "approve", time.Now(), time.Now())}, apprv.issueApprovers, apprv.minimumApprovals, false, nil)
+	if err != nil || got.status != approvalStatusPending {
+		t.Fatalf("got %s, %v; want pending until the bot approves too", got.status, err)
+	}
+}
+
+func TestRunDenied(t *testing.T) {
+	for _, failOnDenial := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fail-on-denial=%t", failOnDenial), func(t *testing.T) {
+			keepWords(t)
+			f := setFakeEnv(t, map[string]string{envVarFailOnDenial: strconv.FormatBool(failOnDenial)}, func(f *fakeAPI) {
+				f.list = func(n int, w http.ResponseWriter, r *http.Request) { writeComments(t, w, "deny") }
+			})
+			wantCode, wantComment := 1, "Request denied. Closing issue and failing workflow."
+			if !failOnDenial {
+				wantCode, wantComment = 0, "Request denied. Closing issue but continuing workflow."
+			}
+			if code := run(waitCtx(t)); code != wantCode {
+				t.Fatalf("got exit %d, want %d", code, wantCode)
+			}
+			out := readOutput(t)
+			for _, want := range []string{"approval-status=denied\n", "approved-by=\n", "approval-comment=\n"} {
+				if !strings.Contains(out+"\n", want) {
+					t.Errorf("output lacks %q:\n%s", want, out)
+				}
+			}
+			if got := posted(f); len(got) != 1 || got[0] != wantComment || issueState(f) != "closed" {
+				t.Fatalf("got comments %q, state %s; want %q and closed", got, issueState(f), wantComment)
+			}
+		})
+	}
+}
+
+func TestIssueBodyFile(t *testing.T) {
+	keepWords(t)
+	path := filepath.Join(t.TempDir(), "body.md")
+	if err := os.WriteFile(path, []byte("from file\nline2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := setFakeEnv(t, map[string]string{envVarIssueBody: "from input", envVarIssueBodyFilePath: path}, func(f *fakeAPI) {
+		f.list = func(n int, w http.ResponseWriter, r *http.Request) { writeComments(t, w, "approve") }
+	})
+	if code := run(waitCtx(t)); code != 0 {
+		t.Fatalf("got exit %d, want 0", code)
+	}
+	if got := posted(f); len(got) == 0 || got[0] != "from file\nline2" {
+		t.Fatalf("got comments %q, want the file's text first", got)
+	}
+}
+
+func TestIssueBodyFileMissing(t *testing.T) {
+	keepWords(t)
+	var f *fakeAPI
+	out := captureStdout(t, func() {
+		f = runWithFake(t, map[string]string{envVarIssueBodyFilePath: filepath.Join(t.TempDir(), "missing.md")})
+	})
+	if got := f.writes(); len(got) != 0 {
+		t.Fatalf("got writes %v, want none", got)
+	}
+	if !strings.Contains(out, "::error::error reading issue body file:") {
+		t.Fatalf("output lacks the file error:\n%s", out)
+	}
+}
+
+// A body that's only whitespace posts no comment: GitHub rejects blank ones.
+func TestBlankIssueBodyPostsNoComment(t *testing.T) {
+	f, apprv := newFakeEnv(t, nil)
+	apprv.issueBody = "\n"
+	if err := apprv.createApprovalIssue(waitCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := posted(f); len(got) != 0 {
+		t.Fatalf("got comments %q, want none", got)
+	}
+}
+
+// The action's own body chunks never count, even when they say "approve".
+func TestEveryBodyChunkIsIgnored(t *testing.T) {
+	f, apprv := newFakeEnv(t, nil)
+	apprv.issueBody = "approve\n" + strings.Repeat("a", maxCommentBytes)
+	if err := apprv.createApprovalIssue(waitCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := posted(f); len(got) != 2 || strings.Join(got, "") != apprv.issueBody {
+		t.Fatalf("got %d chunks, want 2 that join to the body", len(got))
+	}
+	var comments []*github.IssueComment
+	for id := range apprv.issueBodyCommentIDs {
+		comments = append(comments, &github.IssueComment{ID: new(id), User: &github.User{Login: new("login1")}, Body: new("approve")})
+	}
+	if len(comments) != 2 {
+		t.Fatalf("recorded %d chunk IDs, want 2", len(comments))
+	}
+	got, err := approvalFromComments(comments, apprv.issueApprovers, 1, false, apprv.issueBodyCommentIDs)
+	if err != nil || got.status != approvalStatusPending {
+		t.Fatalf("got %s, %v; want pending", got.status, err)
+	}
+}
+
+// README: editing or deleting the approving comment before enough approvals are in changes the count.
+func TestEditedOrDeletedApprovalChangesCount(t *testing.T) {
+	created := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	testCases := []struct {
+		name   string
+		second []*github.IssueComment
+		want   outcome
+		count  int
+	}{
+		{"edited to deny", []*github.IssueComment{approvalComment(100, "login1", "deny", created, created.Add(time.Minute))}, outcomeDenied, 0},
+		{"deleted", nil, "", 0},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, apprv := newFakeEnv(t, func(n int, w http.ResponseWriter, r *http.Request) {
+				comments := []*github.IssueComment{approvalComment(100, "login1", "approve", created, created)}
+				if n > 1 {
+					comments = tc.second
+				}
+				if comments == nil {
+					comments = []*github.IssueComment{}
+				}
+				_ = json.NewEncoder(w).Encode(comments)
+			})
+			apprv.issueApprovers, apprv.minimumApprovals = []string{"login1", "login2"}, 2
+			ctx := waitCtx(t)
+			if d, err := apprv.poll(ctx, 1); err != nil || d.outcome != "" || len(apprv.lastTally.approvals) != 1 {
+				t.Fatalf("first poll: got %s with %d approvals, %v; want one approval so far", d.outcome, len(apprv.lastTally.approvals), err)
+			}
+			d, err := apprv.poll(ctx, 2)
+			if err != nil || d.outcome != tc.want || len(apprv.lastTally.approvals) != tc.count {
+				t.Fatalf("second poll: got %s with %d approvals, %v; want %q with %d", d.outcome, len(apprv.lastTally.approvals), err, tc.want, tc.count)
+			}
+		})
+	}
+}
+
+// go-github recognises GitHub's secondary-limit response by its documentation URL.
+func TestSecondaryRateLimitWait(t *testing.T) {
+	testCases := []struct {
+		status     int
+		retryAfter string
+		want       time.Duration
+	}{
+		{http.StatusForbidden, "7", 7 * time.Second},
+		{http.StatusTooManyRequests, "7", 7 * time.Second},
+		{http.StatusForbidden, "", time.Minute},
+	}
+	for _, tc := range testCases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.retryAfter != "" {
+				w.Header().Set("Retry-After", tc.retryAfter)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(tc.status)
+			_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`)
+		}))
+		client, err := github.NewClient(github.WithHTTPClient(server.Client()), github.WithURLs(new(server.URL), nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = client.Issues.ListComments(waitCtx(t), "owner", "repo", 1, nil)
+		server.Close()
+		if got := rateLimitWait(err); got != tc.want {
+			t.Errorf("%d with Retry-After %q: got wait %s (error %v), want %s", tc.status, tc.retryAfter, got, err, tc.want)
+		}
 	}
 }
