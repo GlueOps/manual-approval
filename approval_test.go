@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/go-github/v93/github"
 )
@@ -810,5 +811,94 @@ func TestSaveMultilineOutput(t *testing.T) {
 	want := header + delimiter + "\n" + body + "\n" + delimiter + "\napproval-status=approved"
 	if string(content) != want {
 		t.Fatalf("got output file %q, want %q", content, want)
+	}
+}
+
+func TestSplitLongString(t *testing.T) {
+	const max = maxCommentBytes
+	testCases := []struct {
+		name  string
+		input string
+		want  int // chunks; -1 skips the count
+	}{
+		{"empty", "", 0},
+		{"newline only", "\n", 0},
+		{"spaces only", strings.Repeat(" ", 70000), 0},
+		{"short", "approve the deploy", 1},
+		{"exactly the limit", strings.Repeat("a", max), 1},
+		{"one long word", strings.Repeat("a", 70000), 2},
+		{"long line then more", strings.Repeat("a", 100) + " " + strings.Repeat("c", max-2) + " d\nnext", -1},
+		{"runs of spaces kept", strings.Repeat("ab  ", 20000), 2},
+		{"many lines", strings.Repeat(strings.Repeat("x", 99)+"\n", 1500), 3},
+		{"two-byte characters", strings.Repeat("é", 40000), 2},
+		{"four-byte characters", strings.Repeat("😀", 20000), 2},
+		{"CRLF", strings.Repeat("line\r\n", 15000), 2},
+		{"not UTF-8", strings.Repeat("\x80", 70000), 2},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks := splitLongString(tc.input)
+			if tc.want >= 0 && len(chunks) != tc.want {
+				t.Fatalf("got %d chunks, want %d", len(chunks), tc.want)
+			}
+			for i, c := range chunks {
+				if len(c) > max || utf8.ValidString(tc.input) && !utf8.ValidString(c) || strings.TrimSpace(c) == "" {
+					t.Fatalf("chunk %d: %d bytes, valid UTF-8 %t, blank %t", i, len(c), utf8.ValidString(c), strings.TrimSpace(c) == "")
+				}
+			}
+			if strings.TrimSpace(tc.input) != "" && strings.Join(chunks, "") != tc.input {
+				t.Fatal("chunks don't join back to the input")
+			}
+		})
+	}
+}
+
+// A cut prefers a line break to a later space, so Markdown lines stay whole.
+func TestSplitLongStringPrefersLineBreaks(t *testing.T) {
+	input := "| a | table |\n" + strings.Repeat("word ", 20000)
+	if chunks := splitLongString(input); len(chunks) != 3 || chunks[0] != "| a | table |\n" {
+		t.Fatalf("got %d chunks, first %q; want the table line on its own", len(chunks), chunks[0])
+	}
+}
+
+// Only an exact login (in any case) counts; lookalikes and missing users don't.
+func TestApprovalFromCommentsIgnoresLookalikes(t *testing.T) {
+	for _, login := range []string{"login1-x", "xlogin1", "login", "login1[bot]", "login1 ", ""} {
+		for _, body := range []string{"approve", "deny"} {
+			c := &github.IssueComment{Body: new(body)}
+			if login != "" {
+				c.User = &github.User{Login: new(login)}
+			}
+			got, err := approvalFromComments([]*github.IssueComment{c}, []string{"login1"}, 1, false, nil)
+			if err != nil || got.status != approvalStatusPending {
+				t.Errorf("%q says %s: got %s, %v; want pending", login, body, got.status, err)
+			}
+		}
+	}
+}
+
+// README: once an approval counts, that approver's later comments, deny included, are ignored.
+func TestDecisionOrder(t *testing.T) {
+	c := func(login, body string) *github.IssueComment {
+		return &github.IssueComment{User: &github.User{Login: new(login)}, Body: new(body)}
+	}
+	testCases := []struct {
+		name     string
+		comments []*github.IssueComment
+		minimum  int
+		want     approvalStatus
+	}{
+		{"later deny after own approval", []*github.IssueComment{c("login1", "approve"), c("login1", "deny")}, 2, approvalStatusPending},
+		{"then a second approval", []*github.IssueComment{c("login1", "approve"), c("login1", "deny"), c("login2", "yes")}, 2, approvalStatusApproved},
+		{"other approver denies first", []*github.IssueComment{c("login1", "approve"), c("login2", "deny")}, 2, approvalStatusDenied},
+		{"deny after the minimum is met", []*github.IssueComment{c("login1", "approve"), c("login2", "deny")}, 1, approvalStatusApproved},
+		{"approve after own deny", []*github.IssueComment{c("login1", "deny"), c("login1", "approve")}, 1, approvalStatusDenied},
+		{"outsider deny doesn't block", []*github.IssueComment{c("mallory", "deny"), c("login1", "approve")}, 1, approvalStatusApproved},
+	}
+	for _, tc := range testCases {
+		got, err := approvalFromComments(tc.comments, []string{"login1", "login2"}, tc.minimum, false, nil)
+		if err != nil || got.status != tc.want {
+			t.Errorf("%s: got %s, %v; want %s", tc.name, got.status, err, tc.want)
+		}
 	}
 }

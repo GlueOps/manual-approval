@@ -5,7 +5,7 @@ branding:
   color: yellow
 inputs:
   approvers:
-    description: Comma-separated GitHub usernames or org team slugs
+    description: Comma-separated GitHub usernames, app bots (name[bot]) or org team slugs
     required: true
   secret:
     description: Secret

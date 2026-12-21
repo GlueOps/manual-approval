@@ -8,7 +8,7 @@
 
 Pause a GitHub Actions workflow until approvers approve it by commenting on an issue. Unlike [environment reviews](https://docs.github.com/en/actions/managing-workflow-runs/reviewing-deployments), it needs no environments and works on private repositories without GitHub Enterprise.
 
-1. The action opens an issue that lists the approvers and assigns them. Approvers need at least read access to the repository the issue is opened in.
+1. The action opens an issue that lists the approvers and assigns those who can be assigned (see [Limitations](#limitations)). Approvers need at least read access to the repository the issue is opened in.
 2. Approvers comment an approve word (`approve`, `approved`, `lgtm`, `yes`) or a deny word (`deny`, `denied`, `no`). Case doesn't matter, and a trailing `.` or `!` is fine.
 3. Once enough approvers approve, the step passes. If one denies first, it fails (unless `fail-on-denial: false`). Once an approval counts, that approver's later comments, deny included, are ignored; editing or deleting the approving comment before enough approvals are in still changes the count.
 4. The action closes the issue with a comment saying how it ended.
@@ -154,7 +154,7 @@ The action checks every input before opening the issue and reports all format pr
 
 **Words** are matched literally (not as regular expressions), ignoring case and a trailing `.` or `!` in the comment. Emoji work too; GitHub stores some as text (`:shipit:`) and some as Unicode (✅), so copy them out of a real comment. A word that is only punctuation, contains a line break, or is both an approve and a deny word (built-in words included) is rejected.
 
-**Issue body:** long text is split into 64 KiB comments. A very large file means many API calls and can hit GitHub's secondary rate limit; keep files under about 125 KB.
+**Issue body:** long text is split into 64 KiB comments, cut at line breaks where possible; a blank body posts no comment. A very large file means many API calls and can hit GitHub's secondary rate limit; keep files under about 125 KB.
 
 ## Outputs
 
@@ -219,7 +219,7 @@ For the full list of differences, see [How this fork differs](#how-this-fork-dif
 ## Limitations
 
 - A waiting job holds a concurrent job slot and keeps its runner busy, which costs money on paid runners.
-- GitHub allows 10 assignees per issue, and teams can't be assigned, only their members.
+- Only approvers who can be assigned issues in the repository are assigned, up to GitHub's 10 per issue; app bots and team members without access aren't. Everyone listed is still mentioned in the issue and can approve. If the token lacks push access, GitHub drops all assignees.
 - Only the first 30 members of a team are read.
 - A hard kill (SIGKILL, a lost runner) can leave the issue open.
 - Anyone with write access, and any token with `issues: write` on the repository (other workflows, Apps), can edit an approver's comment before the deadline; the log marks edited comments.

@@ -489,7 +489,7 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 	}
 
 	initiator := os.Getenv(envVarWorkflowInitiator)
-	approvers, excluded, err := retrieveApprovers(ctx, client, repoOwner, targetRepoOwner, targetRepoName, entries, initiator, excludeInitiator)
+	approvers, assignees, excluded, err := retrieveApprovers(ctx, client, repoOwner, targetRepoOwner, targetRepoName, entries, initiator, excludeInitiator)
 	if ctx.Err() != nil {
 		return nil, 0, ctx.Err()
 	}
@@ -525,6 +525,7 @@ func loadEnvironment(ctx context.Context) (*approvalEnvironment, time.Duration, 
 		return nil, 0, fmt.Errorf("error creating approval environment: %w", err)
 	}
 	apprv.timeout = time.Duration(timeoutMinutes) * time.Minute
+	apprv.issueAssignees = assignees
 	return apprv, pollingInterval, nil
 }
 

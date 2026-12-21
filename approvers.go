@@ -29,12 +29,16 @@ func checkApproverEntries(entries []string) []error {
 	return errs
 }
 
+// GitHub keeps at most 10 assignees on an issue.
+const maxAssignees = 10
+
 // retrieveApprovers expands teams and, if asked, drops the workflow initiator.
 // An entry that isn't a team the token can read is kept only if that user can
 // be assigned issues in the issue's repository: otherwise whoever owns a
 // matching login could approve. excluded reports whether the initiator was
-// dropped.
-func retrieveApprovers(ctx context.Context, client *github.Client, org, targetOwner, targetRepo string, entries []string, initiator string, excludeInitiator bool) (approvers []string, excluded bool, err error) {
+// dropped. assignees are the approvers the issue can be assigned to: GitHub
+// rejects the whole issue if one assignee can't be assigned.
+func retrieveApprovers(ctx context.Context, client *github.Client, org, targetOwner, targetRepo string, entries []string, initiator string, excludeInitiator bool) (approvers, assignees []string, excluded bool, err error) {
 	var errs []error
 	var assignable map[string]bool
 	for _, entry := range entries {
@@ -44,7 +48,7 @@ func retrieveApprovers(ctx context.Context, client *github.Client, org, targetOw
 			if !strings.HasSuffix(entry, "[bot]") {
 				if assignable == nil {
 					if assignable, err = listAssignable(ctx, client, targetOwner, targetRepo); err != nil {
-						return nil, false, fmt.Errorf("couldn't list who can be assigned issues in %s/%s: %s", targetOwner, targetRepo, describeAPIError(err))
+						return nil, nil, false, fmt.Errorf("couldn't list who can be assigned issues in %s/%s: %s", targetOwner, targetRepo, describeAPIError(err))
 					}
 				}
 				if !assignable[strings.ToLower(entry)] {
@@ -63,7 +67,36 @@ func retrieveApprovers(ctx context.Context, client *github.Client, org, targetOw
 			approvers = append(approvers, user)
 		}
 	}
-	return deduplicateUsers(approvers), excluded, errors.Join(errs...)
+	approvers = deduplicateUsers(approvers)
+	if len(errs) > 0 {
+		return approvers, nil, excluded, errors.Join(errs...)
+	}
+
+	for _, approver := range approvers {
+		var reason string
+		switch {
+		case strings.HasSuffix(approver, "[bot]"):
+			reason = "apps can't be assigned issues"
+		case len(assignees) == maxAssignees:
+			reason = fmt.Sprintf("GitHub allows %d assignees per issue", maxAssignees)
+		default:
+			// Only team members can reach here unchecked. Assigning only notifies,
+			// so a failed lookup leaves them unassigned rather than failing the run.
+			if assignable == nil {
+				if assignable, err = listAssignable(ctx, client, targetOwner, targetRepo); err != nil {
+					fmt.Printf("::warning::Not assigning the approval issue: couldn't list who can be assigned issues in %s/%s: %s\n", targetOwner, targetRepo, describeAPIError(err))
+					return approvers, nil, excluded, nil
+				}
+			}
+			if assignable[strings.ToLower(approver)] {
+				assignees = append(assignees, approver)
+				continue
+			}
+			reason = fmt.Sprintf("they can't be assigned issues in %s/%s", targetOwner, targetRepo)
+		}
+		fmt.Printf("Not assigning %s (still an approver): %s\n", approver, reason)
+	}
+	return approvers, assignees, excluded, nil
 }
 
 // listAssignable returns the lowercased logins that can be assigned issues in
