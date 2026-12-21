@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -881,5 +882,54 @@ func TestTimedOutWithNoSuccessfulCheckSaysSo(t *testing.T) {
 	}
 	if got := minutes(time.Minute); got != "1 minute" {
 		t.Fatalf("minutes(1m) = %q", got)
+	}
+}
+
+// docker:// users get no defaults from action.yaml, so the code's defaults must match it.
+func TestLoadEnvironmentDefaultsMatchActionYAML(t *testing.T) {
+	raw, err := os.ReadFile("action.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	yamlDefaults := map[string]string{}
+	var input string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if name, ok := strings.CutPrefix(line, "  "); ok && !strings.HasPrefix(name, " ") {
+			input = strings.TrimSuffix(name, ":")
+		} else if v, ok := strings.CutPrefix(line, "    default: "); ok {
+			if v = strings.Trim(v, `'"`); v != "" {
+				yamlDefaults[input] = v
+			}
+		}
+	}
+
+	keepWords(t)
+	setFakeEnv(t, map[string]string{envVarApprovers: "login1,login2", envVarWorkflowInitiator: "login1"})
+	// docker:// steps leave inputs without a with: value unset.
+	for _, v := range []string{envVarExcludeWorkflowInitiatorAsApprover, envVarFailOnDenial, envVarPollingIntervalSeconds,
+		envVarCloseIssueMeansDenial, envVarAllowCommentReasons, envVarMinimumApprovals, envVarTimeoutMinutes} {
+		setOrUnset(t, v, "")
+	}
+	a, polling, err := loadEnvironment(waitCtx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	excludeInitiator := !slices.Contains(a.issueApprovers, "login1")
+	codeDefaults := map[string]string{
+		"exclude-workflow-initiator-as-approver": strconv.FormatBool(excludeInitiator),
+		"fail-on-denial":                         strconv.FormatBool(a.failOnDenial),
+		"polling-interval-seconds":               strconv.Itoa(int(polling / time.Second)),
+		"close-issue-means-denial":               strconv.FormatBool(a.closeIssueMeansDenial),
+		"allow-comment-reasons":                  strconv.FormatBool(a.allowCommentReasons),
+	}
+	// Unset in action.yaml; the code must also leave them off.
+	if a.minimumApprovals != 0 {
+		codeDefaults["minimum-approvals"] = strconv.Itoa(a.minimumApprovals)
+	}
+	if a.timeout != 0 {
+		codeDefaults["timeout-minutes"] = strconv.Itoa(int(a.timeout / time.Minute))
+	}
+	if !maps.Equal(yamlDefaults, codeDefaults) {
+		t.Fatalf("action.yaml defaults %v, but the code defaults to %v", yamlDefaults, codeDefaults)
 	}
 }

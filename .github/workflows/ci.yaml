@@ -71,6 +71,12 @@ jobs:
       - name: Build image
         run: make build
 
+      # The release job pushes both; a broken arm64 build would otherwise surface only after tagging.
+      - name: Image builds for amd64 and arm64
+        run: |
+          make builder
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false --output type=cacheonly .
+
       - name: Image rejects missing approvers
         run: |
           set +e
