@@ -272,7 +272,7 @@ func TestTeamAssigneesUseTargetRepo(t *testing.T) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !slices.Equal(f.requests[1:], []string{"GET /repos/other/target/assignees"}) {
+	if !slices.Equal(f.requests[1:], []string{"GET /users/devs", "GET /repos/other/target/assignees"}) {
 		t.Fatalf("got requests %v", f.requests)
 	}
 }
@@ -315,6 +315,83 @@ func TestRetrieveApproversExcludesInitiator(t *testing.T) {
 		got, _, excluded, err := retrieveApprovers(waitCtx(t), apprv.client, "owner", "owner", "repo", tc.entries, tc.initiator, true)
 		if err != nil || !slices.Equal(got, tc.want) || excluded != tc.wantExcluded {
 			t.Errorf("initiator %s: got %v excluded=%t, error %v; want %v excluded=%t", tc.initiator, got, excluded, err, tc.want, tc.wantExcluded)
+		}
+	}
+}
+
+// Any org member can create a team, so a team named after a listed user must
+// not silently replace that user with its members.
+func TestTeamNamedAfterUserIsRejected(t *testing.T) {
+	f, apprv := newFakeEnv(t, nil)
+	f.teams = map[string][]string{"alice": {"mallory"}}
+	f.users = map[string]string{"alice": "User"}
+	got, _, _, err := retrieveApprovers(waitCtx(t), apprv.client, "owner", "owner", "repo", []string{"alice", "bob"}, "", false)
+	if err == nil || !strings.Contains(err.Error(), `approver "alice" is both a team in owner and a GitHub user`) {
+		t.Fatalf("got error %v, want alice rejected as ambiguous", err)
+	}
+	if slices.Contains(got, "mallory") {
+		t.Fatalf("got approvers %v, want mallory not added", got)
+	}
+}
+
+func TestRunRejectsTeamNamedAfterUserBeforeCreatingIssue(t *testing.T) {
+	keepWords(t)
+	var f *fakeAPI
+	out := captureStdout(t, func() {
+		f = runWithFake(t, map[string]string{envVarApprovers: "alice"}, func(f *fakeAPI) {
+			f.teams = map[string][]string{"alice": {"mallory"}}
+			f.users = map[string]string{"alice": "User"}
+		})
+	})
+	if got := f.writes(); len(got) != 0 {
+		t.Fatalf("got writes %v, want no issue", got)
+	}
+	if !strings.Contains(out, `::error::approver "alice" is both a team in owner and a GitHub user`) {
+		t.Fatalf("output lacks the ambiguity error:\n%s", out)
+	}
+}
+
+// An organization can't comment, so a team slug matching one is still a team.
+func TestTeamNamedAfterOrganizationIsATeam(t *testing.T) {
+	f, apprv := newFakeEnv(t, nil)
+	f.teams = map[string][]string{"platform": {"bob"}}
+	f.users = map[string]string{"platform": "Organization"}
+	got, _, _, err := retrieveApprovers(waitCtx(t), apprv.client, "owner", "owner", "repo", []string{"platform"}, "", false)
+	if err != nil || !slices.Equal(got, []string{"bob"}) {
+		t.Fatalf("got approvers %v, error %v; want [bob]", got, err)
+	}
+}
+
+func TestTeamUserCheckFailureFailsClosed(t *testing.T) {
+	f, apprv := newFakeEnv(t, nil)
+	f.teams = map[string][]string{"devs": {"bob"}}
+	f.usersStatus = http.StatusInternalServerError
+	if _, _, _, err := retrieveApprovers(waitCtx(t), apprv.client, "owner", "owner", "repo", []string{"devs"}, "", false); err == nil || !strings.Contains(err.Error(), `couldn't check whether team "devs" in owner is also a GitHub user`) {
+		t.Fatalf("got %v, want the user check failure", err)
+	}
+}
+
+// Only 404 and 403 mean "not a team the token can read"; GITHUB_TOKEN gets
+// one of those. Anything else must not fall back to treating it as a username.
+func TestTeamLookupStatus(t *testing.T) {
+	testCases := []struct {
+		status  int
+		wantErr string
+	}{
+		{http.StatusNotFound, ""},
+		{http.StatusForbidden, ""},
+		{http.StatusInternalServerError, `couldn't look up whether "alice" is a team in owner`},
+		{http.StatusUnauthorized, `couldn't look up whether "alice" is a team in owner`},
+	}
+	for _, tc := range testCases {
+		f, apprv := newFakeEnv(t, nil)
+		f.teamStatus = tc.status
+		got, _, _, err := retrieveApprovers(waitCtx(t), apprv.client, "owner", "owner", "repo", []string{"alice"}, "", false)
+		switch {
+		case tc.wantErr == "" && (err != nil || !slices.Equal(got, []string{"alice"})):
+			t.Errorf("status %d: got %v, error %v; want alice as a user", tc.status, got, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Errorf("status %d: got %v, error %v; want %q", tc.status, got, err, tc.wantErr)
 		}
 	}
 }

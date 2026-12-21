@@ -35,6 +35,9 @@ type fakeAPI struct {
 	closeDelay   time.Duration
 	issueState   string
 	teams        map[string][]string // team slug -> member logins
+	users        map[string]string   // GitHub account login -> type ("User" or "Organization"); others 404
+	teamStatus   int                 // if set, team lookups return this status
+	usersStatus  int                 // if set, user lookups return this status
 	created      *github.CreateIssueRequest
 	// assignable lists who can be assigned issues; nil means the default test logins.
 	assignable       []string
@@ -117,6 +120,20 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			users = append(users, &github.User{Login: new(l)})
 		}
 		_ = json.NewEncoder(w).Encode(users)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/"):
+		if f.usersStatus != 0 {
+			http.Error(w, `{"message":"error"}`, f.usersStatus)
+			break
+		}
+		login := strings.TrimPrefix(r.URL.Path, "/users/")
+		typ, ok := f.users[login]
+		if !ok {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			break
+		}
+		_, _ = fmt.Fprintf(w, `{"login":%q,"type":%q}`, login, typ)
+	case strings.HasPrefix(r.URL.Path, "/orgs/owner/teams/") && f.teamStatus != 0:
+		http.Error(w, `{"message":"error"}`, f.teamStatus)
 	case strings.HasPrefix(r.URL.Path, "/orgs/owner/teams/"):
 		slug := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/orgs/owner/teams/"), "/members")
 		members, ok := f.teams[slug]
