@@ -11,7 +11,7 @@ GlueOps/manual-approval is a GitHub Action that pauses a workflow until listed a
 | `main.go`, `approval.go`, `approvers.go`, `constants.go`, `approvalstatus.go` | The action (Go). |
 | `*_test.go` | Unit tests against an `httptest` fake. Never call the real GitHub API from tests. |
 | `vendor/`, `go.mod`, `go.sum` | Committed dependencies. `vendor/` is what ships. |
-| `tools/Dockerfile` | Pinned dev/CI images (Go toolchain, golangci-lint) used by the Makefile. Not shipped. |
+| `tools/Dockerfile` | Pinned dev/CI images (Go toolchain, golangci-lint, BuildKit) used by the Makefile and workflows. Not shipped. |
 | `.github/workflows/` | CI, CodeQL, dependency review, Scorecard, release-please (also publishes the prebuilt image), and E2E (runs the real action, opening and closing issues in this repo assigned to the approver it names). |
 | `renovate.json` | Repo rules for the org's Renovate bot (dependency update PRs). |
 | `release-please-config.json`, `.release-please-manifest.json`, `CHANGELOG.md` | Release automation state, owned by release-please. |
@@ -52,7 +52,7 @@ Check [upstream](https://github.com/trstringer/manual-approval) by hand from tim
 
 Settled; reviewers shouldn't re-raise these.
 
-- **Build from source** costs about 25–40s per job. ARC in Kubernetes mode can't build Dockerfile actions and is unsupported.
+- **Build from source** costs about 25–40s per job and needs BuildKit (the Dockerfile cross-compiles with `--platform=$BUILDPLATFORM`, which Docker's legacy builder can't parse). ARC in Kubernetes mode can't build Dockerfile actions and is unsupported.
 - **Prebuilt image, pinned by consumers:** `runs.image` can't take an input, so `action.yaml` doesn't reference the image and no digest is kept in the repo. Consumers pin `vX.Y.Z@sha256:…` themselves (Renovate updates it); the GitHub build-provenance attestation ties a digest to the release workflow on `main`. Images are built with cross-compiling (no QEMU) and without BuildKit attestations.
 - **Builder image from `mirror.gcr.io`** (same digest as Docker Hub) because consumers can't `docker login` before the runner builds the action. Runtime egress: `mirror.gcr.io` and `gcr.io` only. Google gives no SLA for the mirror.
 - **Container runs as root** (distroless static root variant). GitHub requires the default user for Docker actions.
@@ -70,6 +70,6 @@ Settled; reviewers shouldn't re-raise these.
 - **Accepted risks:**
   - The release-please App private key is an org secret visible to all GlueOps repos, so any org writer could read it from a branch workflow.
   - Base-image CVE fixes reach consumers only through a new release.
-  - Image tags can be pushed again: any repo writer can push to the package from a branch workflow, and a re-run of `publish-image` moves the release's tags to a new build. Consumers pinned by digest aren't affected; the attestation shows which workflow and ref built a digest.
+  - Image tags can be pushed again: any repo writer can push to the package from a branch workflow, and a re-run of `publish-image` ("Re-run failed jobs"; "Re-run all jobs" skips it) moves the release's tags to a new build. Consumers pinned by digest aren't affected; the attestation shows which workflow and ref built a digest.
   - A hard kill (SIGKILL, lost runner) can leave an approval issue open.
 - **Deferred:** comment spam on a public repo (100 or more comments on the approval issue turns off conditional polling, so a long wait can use up the token's hourly quota; it can't forge an approval); comment-edit forgery (repo writers can edit an approver's comment); team pagination beyond 30 members; assignee fallback; permission-based and CODEOWNERS-based approvers; `GITHUB_TRIGGERING_ACTOR` for initiator exclusion.
