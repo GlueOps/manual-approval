@@ -430,9 +430,9 @@ func formatAcceptedWords(words []string) string {
 // GitHub's limit is 65536 characters; counting bytes keeps every chunk within it.
 const maxCommentBytes = 65536
 
-// splitLongString cuts s into comment-sized chunks that join back to s: at the
-// last newline that fits, else the last space, else a character boundary.
-// Whitespace-only chunks are dropped because GitHub rejects blank comments.
+// splitLongString cuts s into comment-sized chunks at the last newline that
+// fits, else the last space, else a character boundary. Whitespace-only chunks
+// are dropped because GitHub rejects blank comments; the rest join back to s.
 func splitLongString(s string) []string {
 	var chunks []string
 	for s != "" {
@@ -445,8 +445,11 @@ func splitLongString(s string) []string {
 			}
 			if cut == 0 {
 				cut = maxCommentBytes
-				for !utf8.RuneStart(s[cut]) {
+				for cut > 0 && !utf8.RuneStart(s[cut]) {
 					cut--
+				}
+				if cut == 0 { // not UTF-8; cut anywhere
+					cut = maxCommentBytes
 				}
 			}
 		}

@@ -833,6 +833,7 @@ func TestSplitLongString(t *testing.T) {
 		{"two-byte characters", strings.Repeat("é", 40000), 2},
 		{"four-byte characters", strings.Repeat("😀", 20000), 2},
 		{"CRLF", strings.Repeat("line\r\n", 15000), 2},
+		{"not UTF-8", strings.Repeat("\x80", 70000), 2},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -841,7 +842,7 @@ func TestSplitLongString(t *testing.T) {
 				t.Fatalf("got %d chunks, want %d", len(chunks), tc.want)
 			}
 			for i, c := range chunks {
-				if len(c) > max || !utf8.ValidString(c) || strings.TrimSpace(c) == "" {
+				if len(c) > max || utf8.ValidString(tc.input) && !utf8.ValidString(c) || strings.TrimSpace(c) == "" {
 					t.Fatalf("chunk %d: %d bytes, valid UTF-8 %t, blank %t", i, len(c), utf8.ValidString(c), strings.TrimSpace(c) == "")
 				}
 			}
@@ -849,6 +850,14 @@ func TestSplitLongString(t *testing.T) {
 				t.Fatal("chunks don't join back to the input")
 			}
 		})
+	}
+}
+
+// A cut prefers a line break to a later space, so Markdown lines stay whole.
+func TestSplitLongStringPrefersLineBreaks(t *testing.T) {
+	input := "| a | table |\n" + strings.Repeat("word ", 20000)
+	if chunks := splitLongString(input); len(chunks) != 3 || chunks[0] != "| a | table |\n" {
+		t.Fatalf("got %d chunks, first %q; want the table line on its own", len(chunks), chunks[0])
 	}
 }
 
