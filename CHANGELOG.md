@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.2](https://github.com/GlueOps/manual-approval/compare/v2.1.1...v2.1.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* reject approvers that are both a team and a user ([#165](https://github.com/GlueOps/manual-approval/issues/165)) ([84e60ed](https://github.com/GlueOps/manual-approval/commit/84e60ede229f32926b62c4ae2845cb7a1a6c13e6))
+
 ## [2.1.1](https://github.com/GlueOps/manual-approval/compare/v2.1.0...v2.1.1) (2026-12-21)
 
 
